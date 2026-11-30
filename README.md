@@ -91,7 +91,7 @@ Then open **`http://localhost:8080/harness/index.html`** in your browser.
    # Terminal 3 — Web server
    node harness/serve.mjs --port 8080
    ```
-4. Open **`http://localhost:8080/harness/index.html`** and click **Avvia Engine (Solo)**, or open a second tab to test **Create Room (Host)** / **Join Room (Guest)**.
+4. Open **`http://localhost:8080/harness/index.html`** and click **Start Engine (Solo)**, or open a second tab to test **Create Room (Host)** / **Join Room (Guest)**.
 
 </details>
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -104,26 +104,26 @@
         <input id="cdn-url" value="http://localhost:8788" />
         <label>Netcode Service URL (TagNet Worker)</label>
         <input id="net-url" value="http://localhost:8787" />
-        <label>Nome Giocatore</label>
+        <label>Player Name</label>
         <input id="player-name" value="GokuWeb" maxlength="24" />
-        <label>Codice Stanza (Guest Join)</label>
-        <input id="room-code" placeholder="Es. 482910" maxlength="8" />
+        <label>Room Code (Guest Join)</label>
+        <input id="room-code" placeholder="e.g. 482910" maxlength="8" />
 
         <div class="btns">
           <button id="btn-init" class="primary">1. Init WASM &amp; Manifest</button>
           <button id="btn-stream">2. Test Range / IndexedDB</button>
-          <button id="btn-solo" class="primary">Avvia Engine (Solo)</button>
-          <button id="btn-host">Crea Stanza (Host)</button>
-          <button id="btn-join">Entra Stanza (Guest)</button>
-          <button id="btn-leave">Esci Stanza</button>
-          <button id="btn-clear-idb">Svuota Cache IDB</button>
+          <button id="btn-solo" class="primary">Start Engine (Solo)</button>
+          <button id="btn-host">Create Room (Host)</button>
+          <button id="btn-join">Join Room (Guest)</button>
+          <button id="btn-leave">Leave Room</button>
+          <button id="btn-clear-idb">Clear IDB Cache</button>
         </div>
       </div>
 
       <div class="card">
-        <div>Controlli Tastiera (Slot 1):</div>
+        <div>Keyboard Controls (Slot 1):</div>
         <div style="color: var(--muted); margin-top: 4px;">
-          D-Pad: Frecce / WASD &middot; △ I &middot; ○ L &middot; × K &middot; □ J &middot; L1 U &middot; R1 O &middot; L2 Q &middot; R2 E &middot; Start Invio
+          D-Pad: Arrows / WASD &middot; △ I &middot; ○ L &middot; × K &middot; □ J &middot; L1 U &middot; R1 O &middot; L2 Q &middot; R2 E &middot; Start Enter
         </div>
       </div>
     </div>
@@ -133,15 +133,15 @@
 
       <div class="stats">
         <div class="stat"><b>COOP/COEP SAB</b><span id="st-coi">-</span></div>
-        <div class="stat"><b>Stato WASM</b><span id="st-wasm">Non inizializzato</span></div>
+        <div class="stat"><b>WASM Status</b><span id="st-wasm">Not initialized</span></div>
         <div class="stat"><b>CDN / IDB / RAM</b><span id="st-assets">0 / 0 / 0 MB</span></div>
         <div class="stat"><b>FPS / VBlanks</b><span id="st-fps">0 / 0</span></div>
-        <div class="stat"><b>Stanza / Trasporto</b><span id="st-net">-</span></div>
+        <div class="stat"><b>Room / Transport</b><span id="st-net">-</span></div>
         <div class="stat"><b>Ping / Gamepad</b><span id="st-ping">-</span></div>
       </div>
 
       <div class="card" style="margin-top: 10px;">
-        <div style="margin-bottom: 6px; color: var(--muted);">Console &amp; Telemetria Step 1</div>
+        <div style="margin-bottom: 6px; color: var(--muted);">Console &amp; Step 1 Telemetry</div>
         <div id="log"></div>
       </div>
     </div>

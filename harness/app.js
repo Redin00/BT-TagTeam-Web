@@ -5,7 +5,7 @@ const logEl = $('log');
 const canvas = $('bt3-canvas');
 
 function appendLog(msg, kind = 'info') {
-  const ts = new Date().toLocaleTimeString('it-IT', { hour12: false });
+  const ts = new Date().toLocaleTimeString('en-US', { hour12: false });
   const line = document.createElement('div');
   if (kind === 'err') line.className = 'err';
   if (kind === 'ok') line.className = 'ok';
@@ -15,7 +15,7 @@ function appendLog(msg, kind = 'info') {
 }
 
 const coiEl = $('st-coi');
-coiEl.textContent = globalThis.crossOriginIsolated ? 'Attivo (SAB OK)' : 'DISATTIVO';
+coiEl.textContent = globalThis.crossOriginIsolated ? 'Active (SAB OK)' : 'DISABLED';
 coiEl.className = globalThis.crossOriginIsolated ? 'ok' : 'err';
 
 let runtime = null;
@@ -41,13 +41,13 @@ function createOrUpdateRuntime() {
   });
 
   runtime.addEventListener('bt3:ready', () => {
-    $('st-wasm').textContent = 'Pronto (in attesa Start)';
+    $('st-wasm').textContent = 'Ready (awaiting Start)';
     $('st-wasm').className = 'ok';
-    appendLog('Modulo WASM pronto: Memory/IDBFS inizializzati.', 'ok');
+    appendLog('WASM module ready: Memory/IDBFS initialized.', 'ok');
   });
 
   runtime.addEventListener('bt3:error', (ev) => {
-    $('st-wasm').textContent = 'Errore';
+    $('st-wasm').textContent = 'Error';
     $('st-wasm').className = 'err';
     appendLog(`Engine ERROR: ${ev.detail?.message}`, 'err');
   });
@@ -61,14 +61,14 @@ function createOrUpdateRuntime() {
   runtime.addEventListener('bt3:net-status', (ev) => {
     const d = ev.detail || {};
     const peerTx = (d.peers || []).map((p) => `#${p.id}:${p.transport}`).join(', ');
-    $('st-net').textContent = `${d.transport || (d.connected ? 'connesso' : 'off')}${peerTx ? ` [${peerTx}]` : ''}`;
+    $('st-net').textContent = `${d.transport || (d.connected ? 'connected' : 'off')}${peerTx ? ` [${peerTx}]` : ''}`;
   });
 
   runtime.addEventListener('bt3:telemetry', (ev) => {
     const t = ev.detail || {};
     $('st-fps').textContent = `${t.fps ?? 0} FPS / ${t.vblanks ?? 0}`;
     if (t.roomCode) {
-      $('st-net').textContent = `Stanza ${t.roomCode} (${t.status || 'attiva'})`;
+      $('st-net').textContent = `Room ${t.roomCode} (${t.status || 'active'})`;
     }
     const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter((g) => g?.connected).length : 0;
     $('st-ping').textContent = `${t.pingMs >= 0 ? `${t.pingMs} ms` : '-'} / ${pads} pad`;
@@ -87,16 +87,16 @@ function createOrUpdateRuntime() {
 $('btn-init').addEventListener('click', async () => {
   try {
     const rt = createOrUpdateRuntime();
-    $('st-wasm').textContent = 'Caricamento...';
+    $('st-wasm').textContent = 'Loading...';
     await rt.init({ skipAssets: true });
     try {
       const m = await rt.initAssets($('cdn-url').value.trim());
-      appendLog(`Manifest CDN OK: ${(m.files || []).length} file, ${(m.afs || []).length} archivi AFS.`, 'ok');
+      appendLog(`CDN manifest OK: ${(m.files || []).length} files, ${(m.afs || []).length} AFS archives.`, 'ok');
     } catch (cdnErr) {
-      appendLog(`CDN non raggiungibile ora (${cdnErr.message}). Puoi avviarla e premere "Test Range".`, 'err');
+      appendLog(`CDN not reachable right now (${cdnErr.message}). Start it and click "2. Test Range / IndexedDB".`, 'err');
     }
   } catch (err) {
-    appendLog(`Init fallito: ${err.message}`, 'err');
+    appendLog(`Init failed: ${err.message}`, 'err');
   }
 });
 
@@ -110,7 +110,7 @@ $('btn-stream').addEventListener('click', async () => {
       'ok'
     );
   } catch (err) {
-    appendLog(`Test Range/IDB fallito: ${err.message}`, 'err');
+    appendLog(`Range/IDB test failed: ${err.message}`, 'err');
   }
 });
 
@@ -119,11 +119,11 @@ $('btn-solo').addEventListener('click', async () => {
     const rt = createOrUpdateRuntime();
     if (!rt.module) await rt.init();
     await rt.startSolo();
-    $('st-wasm').textContent = 'In esecuzione (Solo)';
+    $('st-wasm').textContent = 'Running (Solo)';
     canvas.focus();
-    appendLog('Engine avviato in modalità Solo.', 'ok');
+    appendLog('Engine started in Solo mode.', 'ok');
   } catch (err) {
-    appendLog(`Avvio Solo fallito: ${err.message}`, 'err');
+    appendLog(`Solo start failed: ${err.message}`, 'err');
   }
 });
 
@@ -132,11 +132,11 @@ $('btn-host').addEventListener('click', async () => {
     const rt = createOrUpdateRuntime();
     if (!rt.module) await rt.init();
     await rt.hostRoom($('player-name').value.trim());
-    $('st-wasm').textContent = 'In esecuzione (Host)';
+    $('st-wasm').textContent = 'Running (Host)';
     canvas.focus();
-    appendLog('Creazione stanza Host richiesta.', 'ok');
+    appendLog('Host room creation requested.', 'ok');
   } catch (err) {
-    appendLog(`HostRoom fallito: ${err.message}`, 'err');
+    appendLog(`HostRoom failed: ${err.message}`, 'err');
   }
 });
 
@@ -146,23 +146,23 @@ $('btn-join').addEventListener('click', async () => {
     if (!rt.module) await rt.init();
     const code = $('room-code').value.trim();
     await rt.joinRoom(code, $('player-name').value.trim());
-    $('st-wasm').textContent = `In esecuzione (Guest ${code})`;
+    $('st-wasm').textContent = `Running (Guest ${code})`;
     canvas.focus();
-    appendLog(`Join stanza ${code} richiesto.`, 'ok');
+    appendLog(`Joining room ${code} requested.`, 'ok');
   } catch (err) {
-    appendLog(`JoinRoom fallito: ${err.message}`, 'err');
+    appendLog(`JoinRoom failed: ${err.message}`, 'err');
   }
 });
 
 $('btn-leave').addEventListener('click', () => {
   if (!runtime) return;
   runtime.leaveRoom();
-  appendLog('Disconnesso dalla stanza.');
+  appendLog('Disconnected from room.');
 });
 
 $('btn-clear-idb').addEventListener('click', async () => {
   if (!runtime) createOrUpdateRuntime();
   await runtime.streamer.clearCache();
   $('st-assets').textContent = '0 / 0 / 0 MB';
-  appendLog('Cache IndexedDB + RAM LRU svuotata.', 'ok');
+  appendLog('IndexedDB + RAM LRU cache cleared.', 'ok');
 });
