@@ -1,0 +1,21 @@
+name = "bt-tagteam-online"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bt-tagteam-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "TagRelay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TagRelay"]
+
+[vars]
+ALLOWED_VERSIONS = ""
+MAX_MEMBERS = "19"
+REQUIRE_KEY = "off"

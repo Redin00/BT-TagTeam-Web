@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BT3 Tag Team — Step 1 Core &amp; Netcode Harness</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c0f16;
+      --panel: #141925;
+      --border: #273145;
+      --text: #e6ecf5;
+      --muted: #93a1b8;
+      --accent: #f59e0b;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    h1 { margin: 0 0 12px; font-size: 16px; color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    label { display: block; color: var(--muted); font-size: 11px; margin-top: 8px; }
+    input {
+      width: 100%;
+      margin-top: 3px;
+      padding: 6px 8px;
+      background: #0b0e14;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font: inherit;
+    }
+    .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    button {
+      padding: 7px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: #1e2638;
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+    button.primary { background: #b45309; border-color: #f59e0b; font-weight: 600; }
+    button:hover { filter: brightness(1.15); }
+    canvas {
+      width: 100%;
+      max-width: 960px;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: block;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .stat { background: #0b0e14; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+    .stat b { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+    .stat span { font-size: 14px; font-weight: 600; }
+    .ok { color: var(--ok); }
+    .err { color: var(--err); }
+    #log {
+      height: 220px;
+      overflow: auto;
+      background: #080a0f;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      white-space: pre-wrap;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <h1>BT3 Tag Team Web — Step 1 Test Harness (WASM + WebGL2 + Range/IDB + WebRTC/WS)</h1>
+  <div class="grid">
+    <div>
+      <div class="card">
+        <label>CDN Base URL (Range 206 / R2)</label>
+        <input id="cdn-url" value="http://localhost:8788" />
+        <label>Netcode Service URL (TagNet Worker)</label>
+        <input id="net-url" value="http://localhost:8787" />
+        <label>Nome Giocatore</label>
+        <input id="player-name" value="GokuWeb" maxlength="24" />
+        <label>Codice Stanza (Guest Join)</label>
+        <input id="room-code" placeholder="Es. 482910" maxlength="8" />
+
+        <div class="btns">
+          <button id="btn-init" class="primary">1. Init WASM &amp; Manifest</button>
+          <button id="btn-stream">2. Test Range / IndexedDB</button>
+          <button id="btn-solo" class="primary">Avvia Engine (Solo)</button>
+          <button id="btn-host">Crea Stanza (Host)</button>
+          <button id="btn-join">Entra Stanza (Guest)</button>
+          <button id="btn-leave">Esci Stanza</button>
+          <button id="btn-clear-idb">Svuota Cache IDB</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div>Controlli Tastiera (Slot 1):</div>
+        <div style="color: var(--muted); margin-top: 4px;">
+          D-Pad: Frecce / WASD &middot; △ I &middot; ○ L &middot; × K &middot; □ J &middot; L1 U &middot; R1 O &middot; L2 Q &middot; R2 E &middot; Start Invio
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <canvas id="bt3-canvas" width="960" height="540" tabindex="0"></canvas>
+
+      <div class="stats">
+        <div class="stat"><b>COOP/COEP SAB</b><span id="st-coi">-</span></div>
+        <div class="stat"><b>Stato WASM</b><span id="st-wasm">Non inizializzato</span></div>
+        <div class="stat"><b>CDN / IDB / RAM</b><span id="st-assets">0 / 0 / 0 MB</span></div>
+        <div class="stat"><b>FPS / VBlanks</b><span id="st-fps">0 / 0</span></div>
+        <div class="stat"><b>Stanza / Trasporto</b><span id="st-net">-</span></div>
+        <div class="stat"><b>Ping / Gamepad</b><span id="st-ping">-</span></div>
+      </div>
+
+      <div class="card" style="margin-top: 10px;">
+        <div style="margin-bottom: 6px; color: var(--muted);">Console &amp; Telemetria Step 1</div>
+        <div id="log"></div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+package com.dfdx047.dragonrage.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * One text file for a bug report, saved in Downloads: the device, the game's own log of its last run (bt3_log.txt,
+ * with a crash report when it crashed) and the app's log from the system (logcat: the app may read its own lines,
+ * the launcher's and the game's, which run as the same app; the crash buffer has the system's report of a crash).
+ */
+class LogExport(private val context: Context, private val paths: GamePaths) {
+
+    fun build(): String = buildString {
+        val pm = context.packageManager
+        val version = runCatching { pm.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+        appendLine("Dragon Rage log  ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())}")
+        appendLine("app ${context.packageName} $version")
+        appendLine("device ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) appendLine("SoC ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}")
+        appendLine("hardware ${Build.HARDWARE}, board ${Build.BOARD}, ABIs ${Build.SUPPORTED_ABIS.joinToString()}")
+        val mem = android.app.ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mem)
+        appendLine("memory ${mem.totalMem / (1024 * 1024)} MB")
+        appendLine("game data: " + (runCatching { paths.installedMarker.readText().replace('\n', ' ') }.getOrNull() ?: "not installed"))
+        appendLine()
+        appendLine("===== app_activity.txt (what the app did: installs, packs, mods, drivers, updates, errors) =====")
+        val activity = ActivityLog.tail(1500)
+        if (activity.isEmpty()) appendLine("(empty)") else activity.forEach { appendLine(it) }
+        appendLine()
+        appendLine("===== the game folder =====")
+        runCatching {
+            paths.root.listFiles()?.sortedBy { it.name }?.forEach { f ->
+                if (f.isDirectory) {
+                    val all = f.walkTopDown().filter { it.isFile }.toList()
+                    appendLine("${f.name}/  ${all.size} files, ${all.sumOf { it.length() } / (1024 * 1024)} MB")
+                    if (f.name == "textures" || f.name == "textures_off" || f.name == "modlib") {
+                        f.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { appendLine("    ${it.name}/") }
+                    }
+                } else {
+                    appendLine("${f.name}  ${f.length()} bytes")
+                }
+            }
+        }.onFailure { appendLine("(could not be listed: ${it.message})") }
+        for (name in listOf("bt3_settings.txt", "bt3_env.txt", "match_url.txt", "dragonnet_url.txt")) {
+            val f = File(paths.root, name)
+            if (f.exists()) {
+                appendLine("--- $name")
+                runCatching { f.readLines().take(200).forEach { appendLine(it) } }
+            }
+        }
+        appendLine()
+        appendLine("===== lobby_log.txt (lobby diagnostics) =====")
+        val lobbyLog = File(paths.root, "lobby_log.txt")
+        if (lobbyLog.exists()) {
+            val lines = runCatching { lobbyLog.readLines() }.getOrDefault(emptyList())
+            if (lines.size > 1000) appendLine("(${lines.size - 1000} earlier lines left out)")
+            lines.takeLast(1000).forEach { appendLine(it) }
+        } else {
+            appendLine("(none: the game has not written lobby diagnostics yet)")
+        }
+        appendLine()
+        appendLine("===== bt3_log.txt (the game's last run) =====")
+        val log = File(paths.root, "bt3_log.txt")
+        if (log.exists()) {
+            /* (as every other part: a file that cannot be read is said so, and the report still goes out) */
+            runCatching { log.readLines() }.onSuccess { lines ->
+                if (lines.size > 3000) appendLine("(${lines.size - 3000} earlier lines left out)")
+                lines.takeLast(3000).forEach { appendLine(it) }
+            }.onFailure { appendLine("(could not be read: ${it.message})") }
+        } else {
+            appendLine("(none: the game has not been started yet)")
+        }
+        for ((name, label) in listOf("bt3_log.1.txt" to "the run before", "bt3_log.2.txt" to "two runs before")) {
+            val f = File(paths.root, name)
+            if (!f.exists()) continue
+            appendLine()
+            appendLine("===== $name ($label, ${java.text.DateFormat.getDateTimeInstance().format(Date(f.lastModified()))}) =====")
+            val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
+            if (lines.size > 600) appendLine("(${lines.size - 600} earlier lines left out)")
+            lines.takeLast(600).forEach { appendLine(it) }
+        }
+        appendLine()
+        appendLine("===== logcat (this app) =====")
+        append(logcat("main,system,crash", 4000))
+    }
+
+    private fun logcat(buffers: String, lines: Int): String = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-b", buffers, "-t", lines.toString()).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        out
+    }.getOrElse { "(logcat could not be read: ${it.message})\n" }
+
+    /** Writes the report to Downloads; returns its address (for sharing) and its name.
+     *  The report is made first, the file after: a report that could not be made left an empty file in Downloads before.
+     *  The file is marked pending while it is written and unmarked after (MediaStore then records its real size: without
+     *  it some phones kept the size 0, and apps that go by it, Discord, refused the file as empty). A file that could
+     *  not be written is removed, never left empty. */
+    fun saveToDownloads(): Pair<Uri, String> {
+        val bytes = build().toByteArray()
+        val name = "DragonRage-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date()) + ".txt"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Downloads is not available")
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("the file in Downloads could not be opened")
+            out.use { it.write(bytes) }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        return uri to name
+    }
+}

@@ -1,0 +1,973 @@
+package com.dfdx047.dragonrage.engine
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.hardware.input.InputManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.SeekBar
+import android.widget.TextView
+import com.dfdx047.dragonrage.MainActivity
+import com.dfdx047.dragonrage.R
+import com.dfdx047.dragonrage.data.ActivityLog
+import com.dfdx047.dragonrage.data.EngineSettings
+import com.dfdx047.dragonrage.data.GamePaths
+import com.dfdx047.dragonrage.data.LauncherButtonLayout
+import com.dfdx047.dragonrage.data.Renderer
+import com.dfdx047.dragonrage.data.GpuDriver
+import com.dfdx047.dragonrage.data.GpuDrivers
+import com.dfdx047.dragonrage.data.UiPrefs
+import com.dfdx047.dragonrage.touch.PadSkin
+import com.dfdx047.dragonrage.touch.TouchConfig
+import com.dfdx047.dragonrage.touch.TouchMode
+import com.dfdx047.dragonrage.touch.TouchListener
+import com.dfdx047.dragonrage.touch.TouchSurface
+import com.dfdx047.dragonrage.touch.createTouchSurface
+import com.dfdx047.dragonrage.touch.view
+import com.dfdx047.dragonrage.touch.TouchStore
+import com.dfdx047.dragonrage.ui.components.LauncherAction
+import com.dfdx047.dragonrage.ui.components.LauncherController
+import java.io.File
+import kotlin.math.abs
+import org.libsdl.app.SDLActivity
+import org.libsdl.app.SDLControllerManager
+
+/**
+ * The game itself: SDL's activity, which loads libSDL3.so and libmain.so (the engine's loader,
+ * src/main/cpp/loader.c) and calls SDL_main with the arguments below. It runs in a process of its own (":game" in
+ * the manifest): the engine needs fixed addresses below 4 GB, which a fresh process has free, and when the game ends
+ * its process goes with it and the launcher stays as it was.
+ *
+ * Over the game's surface: the on-screen controller ([TouchSurface]: the game-specific layout or the classic one), which feeds player 1's pad through
+ * [TouchBridge] and steps aside while the engine's own window (settings, online) is open.
+ */
+open class GameActivity : SDLActivity() {
+    private external fun nativeSetOnlineBackground(paused: Boolean)
+    private var wifiLock: WifiManager.WifiLock? = null
+    protected lateinit var paths: GamePaths
+    private lateinit var store: TouchStore
+    private var pad: TouchSurface? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var menu: GameMenu? = null
+    private var comboHeld = 0 // START (1) and SELECT (2) held on a controller
+    private var touchHiddenByHotkey = false
+    private var fastForwardHotkeyOn = false
+    private var lastQuitHotkeyMs = 0L
+    @Volatile private var cachedHotkeys: Map<String, Int>? = null
+
+    /** Auto touch/gamepad input controller for the in-game side drawer across BT3, BT4, and BT2. */
+    val overlayController = LauncherController()
+    private var drawerAxisKey = 0
+    private var drawerRepeat: Runnable? = null
+
+    /** True while the compact in-game side drawer (GameMenu or Bt2Menu) is currently visible. */
+    open fun isSideDrawerShown(): Boolean = menu?.isShown == true
+
+    private fun stopDrawerAxisRepeat() {
+        drawerAxisKey = 0
+        drawerRepeat?.let { handler.removeCallbacks(it) }
+        drawerRepeat = null
+    }
+
+    private fun sendDrawerSyntheticDpad(keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        super.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_GAMEPAD))
+        super.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_GAMEPAD))
+    }
+
+    /** Restores Android view focus back to SDL's surface so physical gamepad keys & axes always reach the engine. */
+    fun restoreSurfaceFocus() {
+        val surface = mSurface ?: return
+        surface.isFocusable = true
+        surface.isFocusableInTouchMode = true
+        surface.requestFocus()
+        surface.post {
+            if (menu?.isShown != true && !overlayOpen) surface.requestFocus()
+        }
+    }
+
+    /** Called whenever an in-game overlay drawer or dialog closes. */
+    fun onOverlayClosed() {
+        stopDrawerAxisRepeat()
+        cachedHotkeys = null
+        comboHeld = 0
+        restoreSurfaceFocus()
+    }
+
+    /** Clears held combo/hotkey buttons in SDL so a consumed key-down can never leave a button stuck down. */
+    protected fun releaseButtonsInSdl(deviceId: Int, vararg keyCodes: Int) {
+        if (deviceId < 0 || !SDLControllerManager.isDeviceSDLJoystick(deviceId)) return
+        for (kc in keyCodes) {
+            runCatching { SDLControllerManager.onNativePadUp(deviceId, kc, 0) }
+        }
+    }
+
+    /** Which game this screen runs (the menu's look and pages). */
+    protected open val game: com.dfdx047.dragonrage.data.Game get() = com.dfdx047.dragonrage.data.Game.BT3
+
+    /** The on-screen controller's look (PadTheme): the game's (Bt2GameActivity: BT2's, its menu staying apart). */
+    protected open val padGame: com.dfdx047.dragonrage.data.Game get() = game
+
+    /** A menu of the activity's own is over the game (Bt2GameActivity's): the controller steps aside as for the engine's. */
+    protected var overlayOpen = false
+
+    private val watchMenu = object : Runnable {
+        override fun run() {
+            pad?.suppressed = touchHiddenByHotkey || overlayOpen || TouchBridge.menuOpen() || menu?.isShown == true
+            handler.postDelayed(this, 100)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        paths = gamePaths().also { it.ensure() }
+        prepareEngine()
+        requestedOrientation = orientationFlag()
+        store = TouchStore(touchFolder())
+        super.onCreate(savedInstanceState)
+        runCatching { window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        // SDL could not load the engine (loadLibraries below): it stopped before making its surface and shows a dialog
+        // with the reason. Without a surface setWindowStyle threw a NullPointerException and the dialog never showed
+        // (Bt4Activity on an Infinix X692, Android 10, 1.0.0).
+        if (mBrokenLibraries) return
+        hideBars()
+        addTouchPad()
+        if (sustained) { // (Settings: steady clocks the phone can hold, where it supports them)
+            runCatching {
+                val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                if (pm.isSustainedPerformanceModeSupported) window.setSustainedPerformanceMode(true)
+                android.util.Log.i("bt3", "sustained performance mode: ${pm.isSustainedPerformanceModeSupported}")
+            }
+        }
+        // High refresh rate for Smooth motion (interp) or ZeroFG: pick the screen's fastest mode at current resolution
+        if (usesGameMenu()) {
+            runCatching {
+                val esNow = EngineSettings(paths.settings)
+                val interp = esNow.get(EngineSettings.INTERP, 0)
+                val zfg = esNow.get(EngineSettings.ZERO_FG, 0)
+                if (interp > 0 || zfg >= 2) applyPreferredRefreshRate(true)
+            }
+        }
+    }
+
+    /** Switches display refresh rate live when Smooth motion or ZeroFG is toggled. */
+    fun applyPreferredRefreshRate(wantHighHz: Boolean) {
+        runCatching {
+            val disp = if (Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val cur = disp?.mode
+            if (wantHighHz) {
+                val best = disp?.supportedModes
+                    ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
+                    ?.maxByOrNull { it.refreshRate }
+                if (best != null && (cur == null || best.refreshRate > cur.refreshRate + 1f)) {
+                    window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId }
+                    android.util.Log.i("bt3", "display: highHz -> mode ${best.modeId} at ${best.refreshRate} Hz")
+                }
+            } else if (window.attributes.preferredDisplayModeId != 0) {
+                window.attributes = window.attributes.also { it.preferredDisplayModeId = 0 }
+            }
+        }
+    }
+
+    /** Where the on-screen controller's layout is kept (Bt2GameActivity keeps BT2's apart). */
+    protected open fun touchFolder(): File = paths.root
+
+    /** The custom GPU driver chosen for this game, or null for the system's (Bt2GameActivity has BT2's own choice). */
+    protected open fun gpuDriver(): GpuDriver? = runCatching { GpuDrivers(this, contentResolver).selected() }.getOrNull()
+
+    /** Whether the touch menu (GameMenu, on BT3's settings file) is this game's: BT2 has a menu and settings of its own. */
+    protected open fun usesGameMenu(): Boolean = true
+
+    /** What the engine needs in place before it starts (Bt2GameActivity has its own). */
+    protected open fun prepareEngine() {
+        // the renderer for this start (Vulkan, or OpenGL ES for Mali when automatic): written before the engine reads it
+        runCatching {
+            val es = EngineSettings(paths.settings)
+            Renderer.apply(es, paths)
+            // Always keep frame skip disabled (causes choppy pacing & input lag)
+            if (es.get(EngineSettings.FRAME_SKIP, 0) != 0) es.set(EngineSettings.FRAME_SKIP, 0)
+            // Auto-optimize on first run if no GPU tier has been applied yet
+            if (es.get(EngineSettings.GPU_TIER, -1) == -1) {
+                val gpu = runCatching { Renderer.gpuName(paths) }.getOrDefault("")
+                com.dfdx047.dragonrage.data.GpuProfiles.profile(gpu)?.let {
+                    com.dfdx047.dragonrage.data.GpuProfiles.apply(it, es)
+                }
+            }
+            // the in-game menu's language: the launcher's (0 English, 1 Portuguese, 2 Spanish)
+            val lang = when (resources.configuration.locales[0].language) { "pt" -> 1; "es" -> 2; else -> 0 }
+            if (es.get(EngineSettings.LANG, -1) != lang) es.set(EngineSettings.LANG, lang)
+            orientation = es.get(EngineSettings.ORIENTATION, 0)
+            sustained = es.get(EngineSettings.SUSTAINED, 0) != 0
+        }
+        installDataList()
+    }
+
+    /**
+     * The system's bars go before the game's surface is made. SDL shows them at the start and hides them only when
+     * the engine makes its window, by when the surface exists without the room of the navigation bar (the RP5:
+     * 1920 x 972); in some starts the surface stayed at that size for the whole run and the system stretched the
+     * picture to the screen (16:9 with bars at the sides, everything 11% taller). The same flags as SDL's own
+     * fullscreen, so its state (it hides them again after a swipe) agrees.
+     */
+    @Suppress("DEPRECATION")
+    private fun hideBars() {
+        window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+            android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
+        setWindowStyle(true)
+        // The same by the current API (Android 11 and later: the flags above are only a hint there, and Android 15 and 16 keep the bars
+        // when the screen is made edge to edge), and again whenever the bars come back.
+        runCatching {
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+        window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
+            if (visibility and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN == 0) {
+                handler.removeCallbacks(rehideBars)
+                handler.postDelayed(rehideBars, 1200)
+            }
+        }
+    }
+
+    /**
+     * The system's bars are hidden again (they came back after a swipe, a notification, another app or the keyboard): the status bar over
+     * the top of the screen takes the touches of the controller's buttons that sit under it (SELECT, pause, options, the layout switch),
+     * which then do nothing.
+     */
+    private val rehideBars = Runnable { hideBars() }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideBars()
+            if (menu?.isShown != true && !overlayOpen) restoreSurfaceFocus()
+            handler.removeCallbacks(rehideBars)
+            handler.postDelayed(rehideBars, 600) // (once more: some devices show them again as the window gets its focus)
+        }
+    }
+
+    /** The player's choice (launcher, Settings): 0 landscape, 1 portrait, 2 as the device is held. */
+    protected var orientation = 0
+    private var sustained = false
+
+    private fun orientationFlag(): Int = when (orientation) {
+        1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    /** SDL picks an orientation from the window's size when it is made; the player's choice wins over it. */
+    override fun setOrientationBis(w: Int, h: Int, resizable: Boolean, hint: String?) {
+        requestedOrientation = orientationFlag()
+    }
+
+    private fun addTouchPad() {
+        val layout = SDLActivity.getContentView() as? ViewGroup ?: return
+        val view = createTouchSurface(this, store.load(), game = padGame)
+        view.tapWhenOff = game == com.dfdx047.dragonrage.data.Game.BT3
+        view.listener = object : TouchListener {
+            override fun onPad(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int) = TouchBridge.setPad(buttons, lx, ly, rx, ry)
+
+            override fun onMenu() {
+                overlayController.onTouchInput()
+                onPadMenu()
+            }
+
+            override fun onOptions() = showOptions()
+
+            override fun onConfigChanged(config: TouchConfig) = store.save(config)
+
+            override fun onEditDone() {
+                view.editing = false
+                restoreSurfaceFocus()
+            }
+        }
+        layout.addView(view.view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        pad = view
+        if (stickPadConnected()) padUsed() // (a handheld's own controller, or one paired before the game: no touch pad to start with)
+        if (usesGameMenu()) menu = GameMenu(this, game, { EngineSettings(paths.settings) }, object : GameMenu.Actions {
+            override fun resumed() {
+                pad?.suppressed = TouchBridge.menuOpen()
+                onOverlayClosed()
+            }
+
+            override fun quit() = quitToApp()
+
+            override fun editTouchLayout() {
+                pad?.editing = true
+            }
+
+            override fun touchOptions() = showOptions()
+
+            override fun padButtons() = MenuBridge.action(MenuBridge.ACTION_PAD_BUTTONS)
+        })
+    }
+
+    /**
+     * The back key, the controller's MENU button and the engine's request: the touch menu (GameMenu) opens or closes.
+     * While the engine's own window is up (the controller's menu, START + SELECT, or the online window), the key goes to
+     * the engine and closes that window, as before; and when the engine cannot answer, the key opens its window.
+     */
+    private fun toggleMenu() {
+        val m = menu
+        when {
+            pad?.editing == true -> pad?.editing = false
+            m?.isShown == true -> m.close()
+            TouchBridge.menuOpen() -> backToEngine()
+            else -> {
+                TouchBridge.setPad(0, 128, 128, 128, 128)
+                val layout = SDLActivity.getContentView() as? ViewGroup
+                if (m == null || layout == null || !m.show(layout)) backToEngine() else pad?.suppressed = true
+            }
+        }
+    }
+
+    private fun backToEngine() {
+        SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK)
+        SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK)
+    }
+
+    /** The engine asks for the menu (Budokai Tenkaichi 4: START + SELECT; from its own thread). */
+    @Suppress("unused")
+    fun openGameMenu() {
+        runOnUiThread { if (menu?.isShown != true) toggleMenu() }
+    }
+
+    /** The controller's menu button: the touch menu, as the back key opens it (Bt2GameActivity has its own). */
+    protected open fun onPadMenu() = toggleMenu()
+
+    /** The back key, before it goes to the engine: true when it was handled here (Bt2GameActivity's menu). */
+    protected open fun onBackKey(event: KeyEvent): Boolean = false
+
+    override fun onResume() {
+        super.onResume()
+        hideBars()
+        runCatching { nativeSetOnlineBackground(false) }
+        runCatching {
+            val lock = wifiLock ?: run {
+                val wifi = getSystemService(WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifi.createWifiLock(mode, "DragonRage:GameActivity").apply {
+                    setReferenceCounted(false)
+                    wifiLock = this
+                }
+            }
+            if (!lock.isHeld) lock.acquire()
+        }
+        pad?.let { it.config = store.load() }
+        cachedHotkeys = null
+        comboHeld = 0
+        if (menu?.isShown != true && !overlayOpen) restoreSurfaceFocus()
+        handler.post(watchMenu)
+        runCatching { (getSystemService(INPUT_SERVICE) as InputManager).registerInputDeviceListener(devices, handler) }
+    }
+
+
+    override fun onPause() {
+        stopDrawerAxisRepeat()
+        runCatching { nativeSetOnlineBackground(true) }
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+        runCatching { (getSystemService(INPUT_SERVICE) as InputManager).unregisterInputDeviceListener(devices) }
+        handler.removeCallbacks(watchMenu)
+        TouchBridge.setPad(0, 128, 128, 128, 128)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+        super.onDestroy()
+    }
+
+    /** Opens the on-screen touch layout editor (used by GameMenu and Bt2Menu). */
+    protected fun startEditTouchLayout() {
+        pad?.editing = true
+    }
+
+    /** The controller's own quick menu: look, opacity, layout editing, shown or not. */
+    protected fun showOptions() {
+        val view = pad ?: return
+        var c = view.config
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (8 * dp).toInt(), (20 * dp).toInt(), 0)
+        }
+        box.addView(TextView(this).apply { setText(R.string.touch_skin) })
+        val skins = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        PadSkin.entries.forEachIndexed { i, s ->
+            skins.addView(RadioButton(this).apply {
+                id = 1000 + i
+                setText(skinName(s))
+                isChecked = c.skin == s
+            })
+        }
+        skins.setOnCheckedChangeListener { _, id ->
+            c = c.copy(skin = PadSkin.entries[id - 1000])
+            view.config = c
+            store.save(c)
+        }
+        box.addView(skins)
+        val opacityLabel = TextView(this).apply { text = getString(R.string.touch_opacity_n, c.opacity) }
+        box.addView(opacityLabel)
+        box.addView(SeekBar(this).apply {
+            max = 90
+            progress = c.opacity - 10
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                    c = c.copy(opacity = p + 10)
+                    opacityLabel.text = getString(R.string.touch_opacity_n, c.opacity)
+                    view.config = c
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) = store.save(c)
+            })
+        })
+        AlertDialog.Builder(this)
+            .setTitle(R.string.touch_controls)
+            .setView(box)
+            .setPositiveButton(R.string.touch_edit_layout) { _, _ -> view.editing = true }
+            .setNeutralButton(if (c.mode == TouchMode.OFF) R.string.touch_show_controls else R.string.touch_hide_controls) { _, _ ->
+                c = c.copy(mode = if (c.mode == TouchMode.OFF) TouchMode.AUTO else TouchMode.OFF)
+                view.config = c
+                store.save(c)
+            }
+            .setNegativeButton(R.string.close, null)
+            .setOnDismissListener { restoreSurfaceFocus() }
+            .show()
+    }
+
+    private fun skinName(s: PadSkin): Int = when (s) {
+        PadSkin.PLAYSTATION -> R.string.skin_playstation
+        PadSkin.XBOX -> R.string.skin_xbox
+        PadSkin.NINTENDO -> R.string.skin_nintendo
+    }
+
+    /** A physical controller in use: the on-screen one hides (automatic mode) until the screen is touched again. */
+    private fun padUsed() {
+        val v = pad ?: return
+        if (v.config.mode == TouchMode.AUTO && !v.editing) v.hiddenForPad = true
+    }
+
+    /** A controller that is there: not a virtual device (some phones send their own sensors' or the system's key
+     *  events as a "gamepad", which hid the on-screen controls again and again). */
+    private fun realDevice(d: InputDevice?): Boolean =
+        d != null && !d.isVirtual && (d.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+            d.sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)
+
+    /** A real controller with sticks is connected (not only keys that call themselves a gamepad). */
+    private fun stickPadConnected(): Boolean = InputDevice.getDeviceIds().any { id ->
+        val d = InputDevice.getDevice(id)
+        realDevice(d) && d!!.getMotionRange(MotionEvent.AXIS_X) != null && d.getMotionRange(MotionEvent.AXIS_Y) != null
+    }
+
+    /** A controller connected while the game runs hides the touch pad; the last one gone brings it back. */
+    private val devices = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) {
+            if (stickPadConnected()) padUsed()
+        }
+
+        override fun onInputDeviceRemoved(id: Int) {
+            if (!stickPadConnected()) pad?.hiddenForPad = false
+        }
+
+        override fun onInputDeviceChanged(id: Int) {}
+    }
+
+    private fun fromController(source: Int): Boolean =
+        source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+            source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN && isSideDrawerShown()) {
+            stopDrawerAxisRepeat()
+            overlayController.onTouchInput()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val isPad = fromController(ev.source) && realDevice(ev.device)
+        if (isPad) padUsed()
+        if (isSideDrawerShown() && !overlayController.capturingGamepadBind) {
+            val isJoy = (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                (ev.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            if (isJoy && ev.action == MotionEvent.ACTION_MOVE) {
+                val dead = (UiPrefs.get(this).state.value.stickDeadzone / 100f).coerceIn(0.18f, 0.7f)
+                val hatX = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
+                val hatY = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+                val lx = ev.getAxisValue(MotionEvent.AXIS_X)
+                val ly = ev.getAxisValue(MotionEvent.AXIS_Y)
+                val x = if (abs(hatX) > 0.5f) hatX else if (abs(lx) > dead) lx else 0f
+                val y = if (abs(hatY) > 0.5f) hatY else if (abs(ly) > dead) ly else 0f
+                val keyCode = when {
+                    abs(x) >= abs(y) && x < -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
+                    abs(x) >= abs(y) && x > 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
+                    abs(y) > abs(x) && y < -0.5f -> KeyEvent.KEYCODE_DPAD_UP
+                    abs(y) > abs(x) && y > 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
+                    else -> 0
+                }
+                if (keyCode != 0) {
+                    overlayController.onGamepadInput(ev.device)
+                    if (keyCode != drawerAxisKey) {
+                        stopDrawerAxisRepeat()
+                        drawerAxisKey = keyCode
+                        sendDrawerSyntheticDpad(keyCode)
+                        val r = object : Runnable {
+                            override fun run() {
+                                if (drawerAxisKey == keyCode && isSideDrawerShown()) {
+                                    sendDrawerSyntheticDpad(keyCode)
+                                    handler.postDelayed(this, 160L)
+                                } else {
+                                    stopDrawerAxisRepeat()
+                                }
+                            }
+                        }
+                        drawerRepeat = r
+                        handler.postDelayed(r, 320L)
+                    }
+                    return true
+                } else if (drawerAxisKey != 0) {
+                    stopDrawerAxisRepeat()
+                }
+                return true
+            }
+            return super.dispatchGenericMotionEvent(ev)
+        }
+        val overlayUp = menu?.isShown == true || overlayOpen || pad?.editing == true
+        if (isPad && !overlayUp && !mBrokenLibraries) {
+            if (mSurface?.hasFocus() != true) {
+                restoreSurfaceFocus()
+            }
+            // Deliver joystick axes & analog triggers directly to SDL so no stray view or focus glitch can drop L2/R2/sticks.
+            if ((ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+                if (SDLControllerManager.handleJoystickMotionEvent(ev)) return true
+            }
+        }
+        if (super.dispatchGenericMotionEvent(ev)) return true
+        // Fail-safe: if no view consumed a physical joystick motion event while playing, deliver straight to SDL.
+        if (isPad && !overlayUp && !mBrokenLibraries) {
+            return SDLControllerManager.handleJoystickMotionEvent(ev)
+        }
+        return false
+    }
+
+    /** The Tag Team rooms' relay (RelaySocket; port/src/gs/tag_link.c, through JNI on the engine's threads). */
+    @Volatile private var relay: RelaySocket? = null
+
+    @Suppress("unused")
+    fun relayOpen(url: String): Boolean {
+        relay?.close()
+        relay = RelaySocket.connect(url)
+        return relay != null
+    }
+
+    @Suppress("unused")
+    fun relaySend(data: ByteArray): Boolean = relay?.send(data) ?: false
+
+    /** The next message in, or null; an empty array: the relay is closed. */
+    @Suppress("unused")
+    fun relayRecv(): ByteArray? {
+        val r = relay ?: return ByteArray(0)
+        return r.receive() ?: if (r.open) null else ByteArray(0)
+    }
+
+    @Suppress("unused")
+    fun relayClose() {
+        relay?.close()
+        relay = null
+    }
+
+    /**
+     * HTTPS for the engine's online play (port/src/gs/net_match.c, through JNI on the engine's own thread): a POST of
+     * [body] (JSON) to [url], the answer's text, or "" when there was none. Only the matchmaking service is asked this
+     * way (a room code and the addresses the two games can reach each other at; no game data).
+     */
+    @Suppress("unused")
+    fun netPost(url: String, body: String): String = netRequest(url, body, "")
+
+    /**
+     * The engine's requests to the matchmaking service (port/src/gs/net_match.c, through JNI on the engine's thread):
+     * a POST of [body], or a GET when it is null; [headers] are extra "Name: value" lines (an official build signs
+     * its requests with them). The answer's text, "" when there is none.
+     */
+    /**
+     * Why this game's process stopped the last time (port/src/gs/bt4_profile.c, through JNI): "closed" only when the
+     * player closed it (recent apps, "force stop"); "fault" for a crash, a freeze, low memory, anything else, and when
+     * the system cannot say (before Android 11). A Ranked battle is only ever lost by the first.
+     */
+    @Suppress("unused")
+    fun lastExitReason(): String = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 30) return "fault"
+        val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val me = android.app.Application.getProcessName()
+        val exit = am.getHistoricalProcessExitReasons(packageName, 0, 16).firstOrNull { it.processName == me } ?: return "fault"
+        val closed = exit.reason == android.app.ApplicationExitInfo.REASON_USER_REQUESTED ||
+            exit.reason == android.app.ApplicationExitInfo.REASON_USER_STOPPED ||
+            exit.description?.contains("SwipeUp", ignoreCase = true) == true // (Xiaomi's recent apps)
+        android.util.Log.i("bt3", "bt4 profile: the last exit: reason ${exit.reason} (${exit.description}) -> ${if (closed) "closed" else "fault"}")
+        if (closed) "closed" else "fault"
+    }.getOrDefault("fault")
+
+    @Suppress("unused")
+    fun netRequest(url: String, body: String?, headers: String?): String = runCatching {
+        val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = if (body != null) "POST" else "GET"
+            doOutput = body != null
+            connectTimeout = 8_000
+            readTimeout = if (url.contains("/v1/ranked/queue")) 40_000 else 12_000
+            if (body != null) setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", "DragonRage-Android")
+            headers.orEmpty().lineSequence().forEach { line ->
+                val k = line.substringBefore(':', "").trim()
+                if (k.isNotEmpty()) setRequestProperty(k, line.substringAfter(':').trim())
+            }
+        }
+        try {
+            if (body != null) c.outputStream.use { it.write(body.toByteArray()) }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            // (in the log for a report about online play: the matchmaking's refusals, limits and outages)
+            if (code !in 200..299) android.util.Log.w("bt3", "net: HTTP $code from ${url.substringAfterLast('/')}: ${text.take(200)}")
+            // A 429 is said in the answer, which the engine reads (net_match.c: it then asks nothing for a while). A
+            // Worker's own is JSON; Cloudflare's (error 1027, the daily requests) is not.
+            if (code == 429) """{"error":"${if (text.trimStart().startsWith("{") && text.contains("busy")) "busy" else "limit"}","http":429}""" else text
+        } finally {
+            c.disconnect()
+        }
+    }.getOrElse {
+        android.util.Log.w("bt3", "net: ${url.substringAfterLast('/')} failed: $it")
+        ""
+    }
+
+    /** Status preserving transport for the community profile API; called from its native worker thread. */
+    @Suppress("unused")
+    fun netRequestStatus(url: String, body: String, headers: String?): String = runCatching {
+        val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8_000
+            readTimeout = if (url.contains("/v1/ranked/queue")) 40_000 else 12_000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", "DragonRage-Android")
+            headers.orEmpty().lineSequence().forEach { line ->
+                val k = line.substringBefore(':', "").trim()
+                if (k.isNotEmpty()) setRequestProperty(k, line.substringAfter(':').trim())
+            }
+        }
+        try {
+            c.outputStream.use { it.write(body.toByteArray()) }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            "$code\n$text"
+        } finally {
+            c.disconnect()
+        }
+    }.getOrElse {
+        android.util.Log.w("bt3", "community profile request failed: $it")
+        "0\n"
+    }
+
+    /**
+     * "Quit to launcher" of the in-game window (port/src/gs/ui.cpp, through JNI on the engine's thread): the launcher
+     * comes forward and the game's own process ends. A game cannot be started again in the same process (the engine
+     * needs the fixed addresses only a fresh one has), so the process goes, as it does when the game is closed.
+     */
+    @Suppress("unused")
+    fun quitToApp() {
+        runOnUiThread {
+            TouchBridge.setPad(0, 128, 128, 128, 128)
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }
+        // a moment for the launcher to be started, then this process goes (the engine's saves are closed as they are written)
+        Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 450)
+    }
+
+    /** The list of where the game's data tables come from (made with the engine, android.py) next to the game's files. */
+    /** The game's folder: Budokai Tenkaichi 3's (Bt4Activity: Budokai Tenkaichi 4's). */
+    protected open fun gamePaths(): GamePaths = GamePaths(this)
+
+    /** Where this engine's files are among the APK's assets: "" Budokai Tenkaichi 3's; "bt4dec/" BT4decomp's (Bt4Activity). */
+    protected open val engineAssets: String get() = ""
+
+    protected open fun installDataList() {
+        // the list of the game's data tables (libbt3.so.dat) and of the engine's own addresses (libbt3.so.rel, for
+        // loading it elsewhere than its usual place), both made with the engine (android.py), next to the game's files
+        // and of the game's own variables (libbt3.so.mem: what a saved state holds, for online play)
+        for (name in listOf("libbt3.so.dat", "libbt3.so.rel", "libbt3.so.mem")) {
+            val out = File(paths.root, name)
+            runCatching {
+                assets.open(engineAssets + name).use { input ->
+                    val bytes = input.readBytes()
+                    if (!out.exists() || out.length() != bytes.size.toLong() || !out.readBytes().contentEquals(bytes)) {
+                        out.writeBytes(bytes)
+                    }
+                }
+            }
+        }
+        // the files the engine reads beside itself (android.py: assets/engine): fonts/ and tbo/ui/, copied when the
+        // app's version changed (or they are missing)
+        val stamp = File(paths.root, ".engine-files")
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString() }.getOrDefault("0")
+        if (!stamp.exists() || stamp.readText() != version) {
+            runCatching {
+                copyAssetTree(engineAssets + "engine", paths.root, engineAssets + "engine")
+                stamp.writeText(version)
+            }.onFailure { android.util.Log.w("bt3", "engine files: $it") }
+        }
+    }
+
+    private fun copyAssetTree(path: String, into: File, base: String) {
+        val names = assets.list(path).orEmpty()
+        if (names.isEmpty()) { // a file
+            if (path == base) return
+            val rel = path.removePrefix("$base/")
+            val out = File(into, rel)
+            out.parentFile?.mkdirs()
+            assets.open(path).use { input -> out.outputStream().use { input.copyTo(it) } }
+            return
+        }
+        names.forEach { copyAssetTree("$path/$it", into, base) }
+    }
+
+    /**
+     * The back key opens and closes the in-game menu, wherever it comes from. On handhelds such as the AYN Odin the
+     * back button belongs to the built-in controller, and SDL would hand it to the game as that controller's
+     * Back/Select button; here it always reaches the engine as the back key (gs_gpu.c: SDLK_AC_BACK).
+     */
+    /** Reads physical controller hotkeys for this game (overridden by Bt2GameActivity). */
+    protected open fun loadHotkeyMap(): Map<String, Int> = runCatching {
+        EngineSettings(paths.settings).snapshot()
+    }.getOrDefault(emptyMap())
+
+    /** Toggles FPS overlay live from a physical controller hotkey. */
+    protected open fun onToggleFpsHotkey() {
+        val next = if (MenuBridge.get("meter", 0) != 0) 0 else 1
+        MenuBridge.set("meter", next)
+    }
+
+    /** Toggles offline fast-forward (150% <-> 100%) live from a physical controller hotkey. */
+    protected open fun onToggleFastHotkey() {
+        if (MenuBridge.get("online", 0) != 0) return
+        fastForwardHotkeyOn = !fastForwardHotkeyOn
+        MenuBridge.set("game_speed", if (fastForwardHotkeyOn) 150 else 100)
+    }
+
+    /** Cached physical controller hotkeys (invalidated on resume & overlay close; never blocks UI thread per keypress). */
+    private fun hotkeys(): Map<String, Int> = cachedHotkeys ?: loadHotkeyMap().also { cachedHotkeys = it }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (pad?.editing == true) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    pad?.editing = false
+                    restoreSurfaceFocus()
+                }
+                return true
+            }
+            if (!isSideDrawerShown()) {
+                if (fromController(event.source) && realDevice(event.device)) {
+                    overlayController.onGamepadInput(event.device)
+                } else {
+                    overlayController.onTouchInput()
+                }
+            }
+            if (onBackKey(event)) return true
+            if (event.action == KeyEvent.ACTION_UP) toggleMenu() // (the whole press: down and up are this one key)
+            return true
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_START || event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) {
+            // START + SELECT always opens AND closes the new compact side drawer (BT3, BT4, and BT2).
+            val bit = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_START) 1 else 2
+            comboHeld = if (event.action == KeyEvent.ACTION_DOWN) comboHeld or bit else comboHeld and bit.inv()
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && comboHeld == 3) {
+                // Release both buttons in SDL before opening/closing so SDL never sees a stuck held START/SELECT.
+                releaseButtonsInSdl(event.deviceId, KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT)
+                if (!isSideDrawerShown()) overlayController.onGamepadInput(event.device)
+                if (usesGameMenu()) toggleMenu() else onPadMenu()
+                return true
+            }
+            if (menu?.isShown == true || overlayOpen) {
+                // Always propagate UP to SDL if the button had gone down before the drawer opened.
+                if (event.action == KeyEvent.ACTION_UP) {
+                    releaseButtonsInSdl(event.deviceId, event.keyCode)
+                }
+                return true
+            }
+        }
+        val overlayUp = menu?.isShown == true || overlayOpen || pad?.editing == true
+        // Full automatic physical controller navigation while the compact side drawer is open (BT3, BT4, BT2).
+        if (isSideDrawerShown()) {
+            if (overlayController.capturingGamepadBind) {
+                return super.dispatchKeyEvent(event)
+            }
+            val code = event.keyCode
+            val isDpad = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                code == KeyEvent.KEYCODE_DPAD_CENTER
+            val isGamepadBtn = KeyEvent.isGamepadButton(code)
+            if (isGamepadBtn || isDpad) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    overlayController.onGamepadInput(event.device)
+                }
+                val nintendo = UiPrefs.get(this).state.value.buttonLayout == LauncherButtonLayout.NINTENDO
+                val isConfirm = (code == KeyEvent.KEYCODE_BUTTON_A && !nintendo) ||
+                    (code == KeyEvent.KEYCODE_BUTTON_B && nintendo)
+                val isBack = (code == KeyEvent.KEYCODE_BUTTON_B && !nintendo) ||
+                    (code == KeyEvent.KEYCODE_BUTTON_A && nintendo)
+                when {
+                    code == KeyEvent.KEYCODE_BUTTON_L1 -> {
+                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            overlayController.emit(LauncherAction.PREV_TAB)
+                        } else if (event.action == KeyEvent.ACTION_UP) {
+                            releaseButtonsInSdl(event.deviceId, code)
+                        }
+                        return true
+                    }
+                    code == KeyEvent.KEYCODE_BUTTON_R1 -> {
+                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            overlayController.emit(LauncherAction.NEXT_TAB)
+                        } else if (event.action == KeyEvent.ACTION_UP) {
+                            releaseButtonsInSdl(event.deviceId, code)
+                        }
+                        return true
+                    }
+                    isConfirm -> {
+                        val translated = KeyEvent(
+                            event.downTime, event.eventTime, event.action,
+                            KeyEvent.KEYCODE_DPAD_CENTER, event.repeatCount, event.metaState,
+                            event.deviceId, event.scanCode, event.flags, event.source,
+                        )
+                        return super.dispatchKeyEvent(translated)
+                    }
+                    isBack -> {
+                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            overlayController.emit(LauncherAction.BACK)
+                        }
+                        return true
+                    }
+                    isDpad -> return super.dispatchKeyEvent(event)
+                    else -> {
+                        // Consume other gamepad buttons while drawer is up so they never leak to SDL behind the menu.
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            releaseButtonsInSdl(event.deviceId, code)
+                        }
+                        return true
+                    }
+                }
+            }
+            return super.dispatchKeyEvent(event)
+        }
+        // Deterministic single-button physical hotkeys (when side menu is not capturing)
+        if (!overlayUp && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
+            val code = com.dfdx047.dragonrage.ui.screens.GamepadMap.fromKeyCode(event.keyCode)
+            if (code != null) {
+                val hk = hotkeys()
+                val matched = code == hk[EngineSettings.HK_MENU] || code == hk[EngineSettings.HK_FPS] ||
+                    (code == hk[EngineSettings.HK_FAST] && usesGameMenu()) ||
+                    code == hk[EngineSettings.HK_TOUCH] || code == hk[EngineSettings.HK_QUIT]
+                if (matched) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        releaseButtonsInSdl(event.deviceId, event.keyCode)
+                        return true
+                    }
+                    if (event.repeatCount == 0) {
+                        when (code) {
+                            hk[EngineSettings.HK_MENU] -> {
+                                releaseButtonsInSdl(event.deviceId, event.keyCode)
+                                overlayController.onGamepadInput(event.device)
+                                if (usesGameMenu()) toggleMenu() else onPadMenu()
+                            }
+                            hk[EngineSettings.HK_FPS] -> onToggleFpsHotkey()
+                            hk[EngineSettings.HK_FAST] -> onToggleFastHotkey()
+                            hk[EngineSettings.HK_TOUCH] -> {
+                                touchHiddenByHotkey = !touchHiddenByHotkey
+                                pad?.suppressed = touchHiddenByHotkey
+                            }
+                            hk[EngineSettings.HK_QUIT] -> {
+                                val now = System.currentTimeMillis()
+                                if (now - lastQuitHotkeyMs < 1500L) quitToApp() else lastQuitHotkeyMs = now
+                            }
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        val isPadKey = (KeyEvent.isGamepadButton(event.keyCode) || fromController(event.source)) && realDevice(event.device)
+        if (isPadKey) padUsed()
+        // When playing (no overlay drawer open), guarantee physical gamepad buttons (including L1/R1/L2/R2) reach SDL directly.
+        if (isPadKey && !overlayUp && !mBrokenLibraries) {
+            val surface = mSurface
+            if (currentFocus !is android.widget.EditText) {
+                if (surface?.hasFocus() != true) {
+                    restoreSurfaceFocus()
+                }
+                if (surface != null && KeyEvent.isGamepadButton(event.keyCode) && SDLControllerManager.isDeviceSDLJoystick(event.deviceId)) {
+                    if (SDLActivity.handleKeyEvent(surface, event.keyCode, event, null)) return true
+                }
+            }
+            if (super.dispatchKeyEvent(event)) return true
+            if (surface != null) {
+                return SDLActivity.handleKeyEvent(surface, event.keyCode, event, null)
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** SDL's dialog says why the engine did not load; the diary (app_activity.txt, in exported logs) keeps it too. */
+    override fun loadLibraries() {
+        try {
+            super.loadLibraries()
+        } catch (e: Throwable) {
+            ActivityLog.init(paths)
+            ActivityLog.fail("game", "the engine's libraries could not be loaded (${getLibraries().joinToString()})", e)
+            throw e
+        }
+    }
+
+    override fun getLibraries(): Array<String> = arrayOf("SDL3", "main")
+
+    /** The game folder, the app's native libraries (the engine, adrenotools' hooks) and the chosen GPU driver, if any. */
+    override fun getArguments(): Array<String> {
+        val driver = gpuDriver()
+        // Lite mode on a Mali: the render passes' areas cut to what they draw (loader.c, area_driver)
+        val liteMali = game != com.dfdx047.dragonrage.data.Game.BT2 && runCatching { // (BT4's engine reads BT3_VK_AREA too)
+            EngineSettings(paths.settings).get(EngineSettings.LITE, 0) != 0 && Renderer.isMali(Renderer.gpuName(paths))
+        }.getOrDefault(false)
+        // the Tag Team mod: always there in BT3 (it has its own row in the game's main menu)
+        val tagTeam = game == com.dfdx047.dragonrage.data.Game.BT3
+        return arrayOf(
+            paths.root.path, applicationInfo.nativeLibraryDir, driver?.dir?.path ?: "", driver?.library ?: "",
+            if (liteMali) "1" else "0",
+            if (tagTeam) "1" else "0",
+        )
+    }
+}

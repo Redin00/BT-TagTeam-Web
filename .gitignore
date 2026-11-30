@@ -1,0 +1,33 @@
+# Toolchains & build artifacts
+.toolchain/
+build/
+engine/port/build/
+__pycache__/
+*.pyc
+
+# Node / Web frontend dependencies
+node_modules/
+.next/
+
+# User-supplied copyrighted game assets & ISOs (NEVER commit)
+gamedata/
+gamedata-*/
+cdn-assets/
+*.iso
+*.ISO
+*.bin
+*.zip
+*.ZIP
+*.7z
+*.rar
+*.part
+*.crdownload
+*.afs
+*.AFS
+!server/**/*.bin
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+*.log

@@ -1,0 +1,803 @@
+package com.dfdx047.dragonrage.engine
+
+import android.app.Activity
+import android.view.ViewGroup
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dfdx047.dragonrage.data.EngineSettings
+import com.dfdx047.dragonrage.data.Game
+import com.dfdx047.dragonrage.data.GpuProfiles
+import com.dfdx047.dragonrage.ui.components.gamepadFocusRing
+import com.dfdx047.dragonrage.ui.screens.CompactGamepadDialog
+import kotlinx.coroutines.delay
+
+/**
+ * Compact minimalist in-game overlay drawer for BT3 and BT4.
+ * Exposes all launcher & live engine options with short legends; options that only take effect
+ * after restarting are clearly marked with [RestartBadge] in EN / PT / ES.
+ */
+class GameMenu(
+    private val activity: Activity,
+    private val game: Game,
+    private val settings: () -> EngineSettings,
+    private val actions: Actions,
+) {
+    interface Actions {
+        fun resumed()
+        fun quit()
+        fun editTouchLayout()
+        fun touchOptions()
+        fun padButtons()
+    }
+
+    private var view: ComposeView? = null
+    private val owner = OverlayLifecycleOwner()
+
+    val isShown: Boolean get() = view != null
+
+    fun show(parent: ViewGroup): Boolean {
+        if (view != null) return true
+        if (!MenuBridge.open(true)) return false
+        view = attachOverlayComposeView(activity, parent, owner, game) {
+            GameOverlayScreen(
+                activity = activity,
+                game = game,
+                settings = settings,
+                onResume = { close(resume = true) },
+                actions = actions,
+                closeMenu = { close(resume = false) },
+            )
+        }
+        return true
+    }
+
+    fun close(resume: Boolean = true) {
+        val v = view ?: return
+        view = null
+        (v.parent as? ViewGroup)?.removeView(v)
+        MenuBridge.open(false)
+        if (resume) actions.resumed() else (activity as? GameActivity)?.onOverlayClosed()
+    }
+}
+
+private enum class GameTab { VIDEO, PERFORMANCE, CONTROLS, EXTRAS, EFFECTS, AUDIO, INTERFACE, ONLINE }
+
+private class MenuValues(private val file: () -> EngineSettings) {
+    val map = mutableStateMapOf<String, Int>()
+    var texts by mutableStateOf(mapOf<String, String>())
+    var ready by mutableStateOf(false)
+
+    fun get(k: String, d: Int): Int = map[k] ?: d
+
+    fun set(k: String, v: Int, fromPreset: Boolean = false) {
+        map[k] = v
+        MenuBridge.set(k, v)
+        if (!fromPreset && k in GpuProfiles.PRESET_KEYS) {
+            val matched = GpuProfiles.activePreset(texts["gpu"].orEmpty(), map, ignoreSaved = true)
+            map[EngineSettings.GPU_PRESET] = matched
+            MenuBridge.set(EngineSettings.GPU_PRESET, matched)
+        }
+    }
+
+    suspend fun load() {
+        runCatching { map.putAll(file().snapshot()) }
+        val start = MenuBridge.gen()
+        var waited = 0
+        while (MenuBridge.gen() == start && waited < 1500) {
+            delay(30)
+            waited += 30
+        }
+        if (MenuBridge.gen() != start) {
+            for (k in KEYS) {
+                val v = MenuBridge.get(k, Int.MIN_VALUE)
+                if (v != Int.MIN_VALUE) map[k] = v
+            }
+            texts = TEXT_KEYS.associateWith { MenuBridge.text(it) }
+        }
+        ready = true
+    }
+
+    companion object {
+        val KEYS = listOf(
+            "scale4", "aspect_milli", "filter", "smooth_2d", "texture_pack", "texture_count", "gpu_api", "running_gl",
+            "frag_depth", "interp", "zero_fg", "present", "meter", "fx_off", "tag_lite", "glow", "glare",
+            "music", "effects", "voices", "stage_sounds", "music_follows_speed", "hud_layout", "menus_43", "side_bars",
+            "menu_font_id", "battle_font_id", "text_font_id", "clash_square", "clash_square_x", "chat", "game_speed",
+            "skip_logos", "skip_intro", "skip_copyright", "dr_lite", "astc", "adpf", "dr_sustained",
+            "select_classic", "dr_orient", "dr_gpu_preset", "unlock_done", "online", "fps", "net_spectators",
+            "lobby_match", "lobby_owner", "spectating", "spec_view",
+        )
+        val TEXT_KEYS = listOf("gpu", "device", "fonts_menu", "fonts_battle", "fonts_text", "lobby_code", "lobby_server", "spec_names")
+    }
+}
+
+@Composable
+private fun GameOverlayScreen(
+    activity: Activity,
+    game: Game,
+    settings: () -> EngineSettings,
+    onResume: () -> Unit,
+    actions: GameMenu.Actions,
+    closeMenu: () -> Unit,
+) {
+    val context = LocalContext.current
+    val l = remember { OverlayLang(context.resources.configuration.locales[0].language) }
+    val v = remember { MenuValues(settings) }
+    LaunchedEffect(Unit) { v.load() }
+
+    val bt4 = game == Game.BT4
+    val tabs = remember(l) {
+        listOf(
+            DrawerTab(GameTab.VIDEO, l.t("Video", "Vídeo", "Video"), Icons.Rounded.Tv),
+            DrawerTab(GameTab.PERFORMANCE, l.t("Perf", "Desempenho", "Rendim."), Icons.Rounded.Speed),
+            DrawerTab(GameTab.CONTROLS, l.t("Controls", "Controles", "Controles"), Icons.Rounded.SportsEsports),
+            DrawerTab(GameTab.EXTRAS, l.t("Extras", "Extras", "Extras"), Icons.Rounded.Star),
+            DrawerTab(GameTab.EFFECTS, l.t("FX", "Efeitos", "Efectos"), Icons.Rounded.AutoAwesome),
+            DrawerTab(GameTab.AUDIO, l.t("Audio", "Áudio", "Audio"), Icons.AutoMirrored.Rounded.VolumeUp),
+            DrawerTab(GameTab.INTERFACE, l.t("UI", "Interface", "Interfaz"), Icons.Rounded.Dashboard),
+            DrawerTab(GameTab.ONLINE, l.t("Online", "Online", "Online"), Icons.Rounded.Public),
+        )
+    }
+    var tab by remember { mutableStateOf(GameTab.VIDEO) }
+    var askQuit by remember { mutableStateOf(false) }
+    var showPadMapper by remember { mutableStateOf(false) }
+
+    val gl = v.get("running_gl", 0) != 0
+    val scale4 = v.get("scale4", 8)
+    val gpu = v.texts["gpu"].orEmpty()
+    val footer = buildString {
+        append(if (gl) "OpenGL ES" else "Vulkan")
+        append(" · ")
+        append(if (scale4 % 4 == 0) "${scale4 / 4}x" else "${scale4 / 4.0}x")
+        if (gpu.isNotEmpty()) append(" · ").append(gpu)
+    }
+
+    val showNetBanner = !bt4 && (v.get("lobby_match", 0) != 0 || v.get("spectating", 0) != 0)
+
+    OverlaySideDrawer(
+        game = game,
+        lang = l,
+        tabs = tabs,
+        selectedTab = tab,
+        onSelectTab = { tab = it },
+        onResume = onResume,
+        onRequestQuit = { askQuit = true },
+        onBack = {
+            when {
+                showPadMapper -> showPadMapper = false
+                askQuit -> askQuit = false
+                else -> onResume()
+            }
+        },
+        topBanner = if (showNetBanner) ({ CompactNetBar(l, v, onDone = onResume) }) else null,
+        footerText = footer,
+    ) {
+        when (tab) {
+            GameTab.VIDEO -> VideoTab(activity, l, v, gpu)
+            GameTab.PERFORMANCE -> PerformanceTab(activity, l, v, bt4)
+            GameTab.EFFECTS -> EffectsTab(l, v, bt4)
+            GameTab.AUDIO -> AudioTab(l, v)
+            GameTab.CONTROLS -> ControlsTab(l, v, actions, closeMenu) { showPadMapper = true }
+            GameTab.INTERFACE -> InterfaceTab(l, v, bt4, closeMenu)
+            GameTab.ONLINE -> OnlineTab(l, v)
+            GameTab.EXTRAS -> ExtrasTab(l, v)
+        }
+    }
+
+    if (showPadMapper) {
+        CompactGamepadDialog(
+            bt2 = false,
+            get = { k, d -> v.get(k, d) },
+            set = { k, value ->
+                v.set(k, value)
+                runCatching { settings().set(k, value) }
+            },
+            onDismiss = { showPadMapper = false },
+        )
+    }
+
+    if (askQuit) {
+        OverlayQuitDialog(l, onDismiss = { askQuit = false }, onConfirm = { askQuit = false; actions.quit() })
+    }
+}
+
+@Composable
+private fun CompactNetBar(l: OverlayLang, v: MenuValues, onDone: () -> Unit) {
+    val lobby = v.get("lobby_match", 0) != 0
+    val owner = v.get("lobby_owner", 0) != 0
+    val watching = v.get("spectating", 0) != 0
+    val names = v.texts["spec_names"].orEmpty().split('|')
+    val code = v.texts["lobby_code"].orEmpty()
+    fun act(a: Int) { MenuBridge.action(a); onDone() }
+    val scheme = MaterialTheme.colorScheme
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.primary.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            val title = if (watching) {
+                val view = when (v.get("spec_view", 0)) {
+                    0 -> names.getOrNull(0)?.ifEmpty { "P1" } ?: "P1"
+                    1 -> names.getOrNull(1)?.ifEmpty { "P2" } ?: "P2"
+                    else -> l.t("Split", "Dividida", "Dividida")
+                }
+                "${l.t("Watching", "Assistindo", "Viendo")} · $view"
+            } else {
+                "Lobby" + if (code.isNotEmpty()) " · $code" else ""
+            }
+            Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = scheme.primary)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (watching) {
+                    SmallPillButton(l.t("Camera", "Câmera", "Cámara")) {
+                        MenuBridge.action(MenuBridge.ACTION_SPEC_VIEW)
+                        v.map["spec_view"] = (v.get("spec_view", 0) + 1) % 3
+                    }
+                }
+                if (lobby && owner) {
+                    SmallPillButton(l.t("Back to lobby", "Voltar ao lobby", "Volver al lobby")) { act(MenuBridge.ACTION_LOBBY_BACK) }
+                }
+                if (lobby) {
+                    SmallPillButton(if (owner) l.t("Close lobby", "Fechar lobby", "Cerrar lobby") else l.t("Leave", "Sair", "Salir")) {
+                        act(MenuBridge.ACTION_LOBBY_LEAVE)
+                    }
+                } else if (watching) {
+                    SmallPillButton(l.t("Stop", "Parar", "Dejar")) { act(MenuBridge.ACTION_SPEC_STOP) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallPillButton(label: String, selected: Boolean = false, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) scheme.primary else scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.4f)),
+        modifier = Modifier.gamepadFocusRing(RoundedCornerShape(7.dp), playSfx = false),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (selected) {
+                Icon(Icons.Rounded.Check, null, Modifier.size(12.dp), tint = scheme.onPrimary)
+            }
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) scheme.onPrimary else scheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoTab(activity: Activity, l: OverlayLang, v: MenuValues, gpu: String) {
+    val gl = v.get("running_gl", 0) != 0
+    val scales = listOf(2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20, 24)
+    val s = v.get("scale4", 8)
+    val nearestScale = scales.minByOrNull { kotlin.math.abs(it - s) } ?: 8
+    val activePreset = GpuProfiles.activePreset(gpu, v.map)
+
+    CompactGroup(l.t("Quick Profile", "Perfil Rápido", "Perfil Rápido")) {
+        CompactNote(l.t("Applies balanced graphics for your GPU immediately.", "Aplica os gráficos ideais para sua GPU na hora.", "Aplica gráficos ideales para tu GPU al instante."))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            fun applyPreset(preset: GpuProfiles.Preset) {
+                val spec = GpuProfiles.specFor(preset, gpu)
+                v.set("scale4", spec.scale4, fromPreset = true)
+                v.set("frag_depth", spec.fragDepth, fromPreset = true)
+                v.set("fx_off", spec.fxOff, fromPreset = true)
+                v.set("glow", spec.glow, fromPreset = true)
+                v.set("glare", spec.glare, fromPreset = true)
+                v.set("interp", spec.interp, fromPreset = true)
+                v.set("zero_fg", spec.zeroFg, fromPreset = true)
+                v.set("filter", spec.filter, fromPreset = true)
+                v.set("dr_lite", spec.lite, fromPreset = true)
+                v.set("tag_lite", spec.tagLite, fromPreset = true)
+                v.set(EngineSettings.GPU_PRESET, preset.ordinal, fromPreset = true)
+                (activity as? GameActivity)?.applyPreferredRefreshRate(spec.interp > 0)
+            }
+            SmallPillButton(l.t("Auto", "Auto", "Auto"), selected = activePreset == GpuProfiles.Preset.AUTO.ordinal) {
+                applyPreset(GpuProfiles.Preset.AUTO)
+            }
+            SmallPillButton(l.t("Ultra Light", "Ultra Leve", "Ultra Ligero"), selected = activePreset == GpuProfiles.Preset.ULTRA_LITE.ordinal) {
+                applyPreset(GpuProfiles.Preset.ULTRA_LITE)
+            }
+            SmallPillButton(l.t("Balanced", "Equilibrado", "Equilibrado"), selected = activePreset == GpuProfiles.Preset.BALANCED.ordinal) {
+                applyPreset(GpuProfiles.Preset.BALANCED)
+            }
+            SmallPillButton(l.t("Quality", "Qualidade", "Calidad"), selected = activePreset == GpuProfiles.Preset.QUALITY.ordinal) {
+                applyPreset(GpuProfiles.Preset.QUALITY)
+            }
+        }
+    }
+
+    CompactGroup(l.t("Picture", "Imagem", "Imagen")) {
+        CompactChoice(
+            title = l.t("Resolution", "Resolução", "Resolución"),
+            options = scales.map { q -> (if (q % 4 == 0) "${q / 4}x" else "${q / 4.0}x") to q },
+            selected = nearestScale,
+            subtitle = "${128 * s} × ${112 * s} · ${l.t("1x is lightest for weak GPUs.", "1x é o mais leve em GPUs fracas.", "1x es más ligero en GPUs débiles.")}",
+        ) { v.set("scale4", it) }
+
+        CompactDivider()
+        val aspects = listOf(l.t("Screen", "Tela", "Pantalla") to 0, "4:3" to 1333, "16:10" to 1600, "16:9" to 1778, "20:9" to 2222, "21:9" to 2389)
+        val curAspect = v.get("aspect_milli", 0)
+        val bestAspect = aspects.minByOrNull { kotlin.math.abs(it.second - curAspect) }?.second ?: 0
+        CompactChoice(
+            title = l.t("Aspect ratio", "Proporção", "Proporción"),
+            options = aspects,
+            selected = bestAspect,
+            subtitle = l.t("Screen fills the display without stretching fighters.", "Tela preenche o aparelho sem esticar os personagens.", "Pantalla llena el visor sin estirar luchadores."),
+        ) { v.set("aspect_milli", it) }
+
+        if (!gl) {
+            CompactDivider()
+            CompactChoice(
+                title = l.t("Screen filter", "Filtro de tela", "Filtro de pantalla"),
+                options = listOf(l.t("Bilinear", "Bilinear", "Bilineal") to 0, l.t("Sharp", "Nítido", "Nítido") to 1, "FXAA" to 2, "FSR 1" to 3, "GSR" to 4),
+                selected = v.get("filter", 0).coerceIn(0, 4),
+                subtitle = l.t("Post-upscaling filter. Bilinear has zero GPU overhead.", "Filtro final. Bilinear tem custo zero na GPU.", "Filtro final. Bilineal tiene coste cero en GPU."),
+            ) { v.set("filter", it) }
+        }
+
+        CompactDivider()
+        CompactChoice(
+            title = l.t("2D filtering", "Filtro 2D", "Filtro 2D"),
+            options = listOf(l.t("Sharp", "Nítido", "Nítido") to 0, l.t("Smooth", "Suave", "Suave") to 1),
+            selected = if (v.get("smooth_2d", 1) != 0) 1 else 0,
+            subtitle = l.t("Menus, portraits and HUD textures.", "Menus, retratos e texturas da HUD.", "Menús, retratos y texturas del HUD."),
+        ) { v.set("smooth_2d", it) }
+
+        val texCount = v.get("texture_count", 0)
+        if (texCount > 0) {
+            CompactDivider()
+            CompactSwitch(
+                title = l.t("HD textures ($texCount)", "Texturas HD ($texCount)", "Texturas HD ($texCount)"),
+                subtitle = l.t("Custom PCSX2 texture packs.", "Pacotes de texturas HD instalados.", "Paquetes de texturas HD instalados."),
+                checked = v.get("texture_pack", 1) != 0,
+            ) { v.set("texture_pack", if (it) 1 else 0) }
+        }
+    }
+
+    CompactGroup(l.t("Renderer & Display", "Renderizador e Tela", "Render y Pantalla")) {
+        CompactChoice(
+            title = l.t("Graphics API", "API gráfica", "API gráfica"),
+            subtitle = l.t("Vulkan is fastest on most chips; OpenGL ES is fallback.", "Vulkan é melhor na maioria; OpenGL ES é alternativa.", "Vulkan es más rápido; OpenGL ES es alternativa."),
+            options = listOf("Vulkan" to 0, "OpenGL ES" to 1),
+            selected = if (v.get("gpu_api", 0) == 1) 1 else 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("gpu_api", it) }
+
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("ASTC texture cache", "Texturas ASTC", "Texturas ASTC"),
+            subtitle = l.t("Cuts RAM usage of HD packs on mobile GPUs.", "Reduz uso de RAM de texturas HD.", "Reduce uso de RAM de texturas HD."),
+            checked = v.get("astc", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("astc", if (it) 1 else 0) }
+
+        CompactDivider()
+        CompactChoice(
+            title = l.t("Orientation", "Orientação da tela", "Orientación"),
+            subtitle = l.t("Landscape, portrait or follow sensor.", "Deitado, em pé ou girar automático.", "Horizontal, vertical o sensor."),
+            options = listOf(l.t("Land", "Deitado", "Horiz.") to 0, l.t("Port", "Em pé", "Vert.") to 1, l.t("Auto", "Auto", "Auto") to 2),
+            selected = v.get("dr_orient", 0).coerceIn(0, 2),
+            restartLabel = l.restartLabel,
+        ) { v.set("dr_orient", it) }
+    }
+}
+
+@Composable
+private fun PerformanceTab(activity: Activity, l: OverlayLang, v: MenuValues, bt4: Boolean) {
+    val gl = v.get("running_gl", 0) != 0
+    val online = v.get("online", 0) != 0
+
+    CompactGroup(l.t("Speed & Frame Generation", "Velocidade e Quadros", "Velocidad y Cuadros")) {
+        CompactSwitch(
+            title = l.t("Show FPS", "Mostrar FPS", "Mostrar FPS"),
+            subtitle = l.t("Live FPS counter & online ping.", "Contador de FPS e ping no online.", "Contador de FPS y ping en línea."),
+            checked = v.get("meter", 0) != 0,
+        ) { v.set("meter", if (it) 1 else 0) }
+
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Precise depth", "Profundidade precisa", "Profundidad precisa"),
+            subtitle = l.t("Off is much faster on weaker GPUs (rare flicker).", "Desligado dá muito mais FPS em GPUs fracas.", "Apagado da mucho más FPS en GPUs débiles."),
+            checked = v.get("frag_depth", 0) != 0,
+        ) { v.set("frag_depth", if (it) 1 else 0) }
+
+        if (!gl) {
+            CompactDivider()
+            CompactChoice(
+                title = l.t("Smooth motion", "Movimento suave", "Movimiento suave"),
+                subtitle = l.t("Interpolates 3D motion without changing fight physics.", "Interpola o 3D sem alterar a física da luta.", "Interpola el 3D sin cambiar la física."),
+                options = listOf("30" to 0, "60" to 1, "120" to 2, "240" to 3),
+                selected = v.get("interp", 0).coerceIn(0, 3),
+            ) {
+                v.set("interp", it)
+                if (it > 0) v.set("zero_fg", 0)
+                (activity as? GameActivity)?.applyPreferredRefreshRate(it > 0 || v.get("zero_fg", 0) >= 2)
+            }
+
+            if (!online) {
+                CompactDivider()
+                val curFg = v.get("zero_fg", 0).let { if (it in listOf(0, 2, 3, 4)) it else 0 }
+                CompactChoice(
+                    title = "Frame Gen (ZeroFG)",
+                    options = listOf(l.t("Off", "Off", "Off") to 0, "2x" to 2, "3x" to 3, "4x" to 4),
+                    selected = curFg,
+                    subtitle = l.t("Vulkan frame gen · offline only, exclusive with Smooth.", "Geração de quadros Vulkan · só offline.", "Generación de cuadros Vulkan · solo offline."),
+                ) {
+                    v.set("zero_fg", it)
+                    if (it > 0) v.set("interp", 0)
+                    (activity as? GameActivity)?.applyPreferredRefreshRate(it >= 2 || v.get("interp", 0) > 0)
+                }
+            }
+
+            CompactDivider()
+            CompactChoice(
+                title = l.t("Present mode", "Apresentação", "Presentación"),
+                subtitle = l.t("FIFO steady · Mailbox low lag · Immediate fastest.", "FIFO estável · Mailbox sem cortes · Immediate menor lag.", "FIFO estable · Mailbox sin cortes · Immediate menos lag."),
+                options = listOf(l.t("Auto", "Auto", "Auto") to 0, "FIFO" to 1, "Mailbox" to 2, "Immediate" to 3),
+                selected = v.get("present", 0).coerceIn(0, 3),
+            ) { v.set("present", it) }
+        }
+    }
+
+    CompactGroup(l.t("Device Optimization", "Otimização do Aparelho", "Optimización")) {
+        CompactSwitch(
+            title = l.t("Lite mode (weak GPUs)", "Modo Lite (GPUs fracas)", "Modo Lite (GPUs débiles)"),
+            subtitle = l.t("Cuts render area and heavy passes for entry phones.", "Reduz passes pesados para celulares fracos.", "Reduce pases pesados para móviles básicos."),
+            checked = v.get("dr_lite", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("dr_lite", if (it) 1 else 0) }
+
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("ADPF performance hints", "Dicas de desempenho ADPF", "Sugerencias ADPF"),
+            subtitle = l.t("Asks Android 13+ to hold steady CPU/GPU clocks.", "Pede ao Android 13+ clocks mais estáveis.", "Pide a Android 13+ frecuencias estables."),
+            checked = v.get("adpf", 1) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("adpf", if (it) 1 else 0) }
+
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Sustained performance", "Desempenho sustentado", "Rendimiento sostenido"),
+            subtitle = l.t("Prevents thermal throttling in long sessions.", "Evita quedas por calor em sessões longas.", "Evita caídas térmicas en sesiones largas."),
+            checked = v.get("dr_sustained", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("dr_sustained", if (it) 1 else 0) }
+    }
+}
+
+@Composable
+private fun EffectsTab(l: OverlayLang, v: MenuValues, bt4: Boolean) {
+    CompactGroup(l.t("PS2 Effects", "Efeitos de PS2", "Efectos de PS2")) {
+        CompactNote(l.t("Turning heavy effects off boosts FPS on weak devices.", "Desligar efeitos pesados aumenta muito o FPS em celulares fracos.", "Desactivar efectos pesados mejora los FPS en equipos débiles."))
+        if (!bt4) {
+            CompactSwitch(
+                title = l.t("Tag Team light graphics", "Gráficos leves no Tag Team", "Gráficos ligeros Tag Team"),
+                subtitle = l.t("Simplifies shading in multi-fighter battles.", "Simplifica sombreamento em lutas com vários lutadores.", "Simplifica sombreado en peleas múltiples."),
+                checked = v.get("tag_lite", 0) != 0,
+            ) { v.set("tag_lite", if (it) 1 else 0) }
+            CompactDivider()
+        }
+        val names = listOf(
+            l.t("Outline", "Contorno", "Contorno") to l.t("Anime ink outlines on fighters.", "Contorno estilo anime nos personagens.", "Contorno anime en luchadores."),
+            l.t("See-through tint", "Tom através do cenário", "Tono tras escenario") to l.t("Tint when behind obstacles.", "Tom ao passar atrás de objetos.", "Tono al pasar tras obstáculos."),
+            l.t("Depth fog", "Névoa de distância", "Niebla de distancia") to l.t("Atmospheric horizon haze.", "Névoa no horizonte do cenário.", "Niebla del horizonte."),
+            l.t("Glare & glow", "Brilho e reflexo", "Brillo y resplandor") to l.t("Heavy on weak GPUs.", "Pesado em GPUs fracas.", "Pesado en GPUs débiles."),
+            l.t("Distance blur", "Desfoque de distância", "Desenfoque distancia") to l.t("Depth-of-field blur (heavy).", "Desfoque de fundo (pesado).", "Desenfoque de fondo (pesado)."),
+            l.t("Motion blur", "Desfoque de movimento", "Desenfoque movimiento") to l.t("Camera dash blur (heavy).", "Desfoque de câmera (pesado).", "Desenfoque de cámara (pesado)."),
+        )
+        val off = v.get("fx_off", 0)
+        names.forEachIndexed { i, (name, sub) ->
+            if (i > 0) CompactDivider()
+            CompactSwitch(
+                title = name,
+                subtitle = sub,
+                checked = (off and (1 shl i)) == 0,
+            ) { on -> v.set("fx_off", if (on) off and (1 shl i).inv() else off or (1 shl i)) }
+        }
+        CompactDivider()
+        CompactSlider(
+            title = l.t("Glow strength", "Intensidade do brilho", "Intensidad del brillo"),
+            value = v.get("glow", 60),
+            range = 0..200,
+            step = 10,
+            unit = "%",
+        ) { v.set("glow", it) }
+    }
+}
+
+@Composable
+private fun AudioTab(l: OverlayLang, v: MenuValues) {
+    CompactGroup(l.t("Volume", "Volume", "Volumen")) {
+        val channels = listOf(
+            "music" to l.t("Music", "Música", "Música"),
+            "effects" to l.t("Effects", "Efeitos", "Efectos"),
+            "voices" to l.t("Voices", "Vozes", "Voces"),
+            "stage_sounds" to l.t("Stage", "Cenário", "Escenario"),
+        )
+        channels.forEachIndexed { i, (k, name) ->
+            if (i > 0) CompactDivider()
+            CompactSlider(title = name, value = v.get(k, 100), range = 0..200, step = 10, unit = "%") { v.set(k, it) }
+        }
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Music follows speed", "Música segue velocidade", "Música sigue velocidad"),
+            subtitle = l.t("Pitches music with custom game speed.", "Ajusta a música à velocidade do jogo.", "Ajusta la música a la velocidad."),
+            checked = v.get("music_follows_speed", 0) != 0,
+        ) { v.set("music_follows_speed", if (it) 1 else 0) }
+    }
+}
+
+@Composable
+private fun ControlsTab(
+    l: OverlayLang,
+    v: MenuValues,
+    actions: GameMenu.Actions,
+    closeMenu: () -> Unit,
+    onOpenPadMapper: () -> Unit,
+) {
+    CompactGroup(l.t("On-screen Touch", "Controle na Tela", "Control en Pantalla")) {
+        CompactAction(
+            title = l.t("Edit layout", "Editar layout", "Editar diseño"),
+            subtitle = l.t("Move and resize buttons live.", "Mova e redimensione os botões.", "Mueve y cambia el tamaño."),
+            icon = Icons.Rounded.Tune,
+            primary = true,
+        ) { closeMenu(); actions.editTouchLayout() }
+        CompactAction(
+            title = l.t("Look & opacity", "Visual e transparência", "Aspecto y opacidad"),
+            subtitle = l.t("Skin, transparency and Touch Pro options.", "Estilo, opacidade e opções Touch Pro.", "Estilo, opacidad y Touch Pro."),
+            icon = Icons.Rounded.Dashboard,
+        ) { closeMenu(); actions.touchOptions() }
+    }
+
+    CompactGroup(l.t("Physical Gamepad (P1 / P2)", "Controle Físico (P1 / P2)", "Control Físico (P1 / P2)")) {
+        CompactAction(
+            title = l.t("Remap P1/P2 & Hotkeys", "Mapear P1/P2 e Atalhos", "Mapear P1/P2 y Atajos"),
+            subtitle = l.t("Configure 2-player local pads & quick shortcuts live.", "Configure 2 controles locais e hotkeys em tempo real.", "Configura 2 mandos locales y atajos en vivo."),
+            icon = Icons.Rounded.Build,
+            primary = true,
+            onClick = onOpenPadMapper,
+        )
+        CompactAction(
+            title = l.t("Auto PS2 layout", "Configuração automática PS2", "Diseño PS2 automático"),
+            subtitle = l.t("Resets wireless gamepad to standard PS2 layout.", "Restaura layout padrão PS2 no controle conectado.", "Restaura diseño PS2 estándar."),
+            icon = Icons.Rounded.SportsEsports,
+        ) { MenuBridge.action(MenuBridge.ACTION_PAD_AUTO) }
+    }
+
+    CompactGroup(l.t("Clashes", "Choques", "Choques")) {
+        val cs = v.get("clash_square", 0) != 0
+        CompactSwitch(
+            title = l.t("Square counts in clashes", "Quadrado conta nos choques", "Cuadrado cuenta en choques"),
+            subtitle = l.t("Easier beam/rush clashes without ruining sticks.", "Facilita choques sem desgastar o analógico.", "Facilita choques sin dañar los sticks."),
+            checked = cs,
+        ) { v.set("clash_square", if (it) 1 else 0) }
+        if (cs) {
+            CompactDivider()
+            val curX = v.get("clash_square_x", 4)
+            val opts = listOf("1x" to 4, "1.5x" to 6, "1.75x" to 7, "2x" to 8)
+            val bestX = opts.minByOrNull { kotlin.math.abs(it.second - curX) }?.second ?: 4
+            CompactChoice(
+                title = l.t("Worth per press", "Valor por toque", "Valor por toque"),
+                options = opts,
+                selected = bestX,
+            ) { v.set("clash_square_x", it) }
+        }
+    }
+}
+
+@Composable
+private fun InterfaceTab(l: OverlayLang, v: MenuValues, bt4: Boolean, closeMenu: () -> Unit) {
+    CompactGroup(l.t("Layout", "Layout", "Diseño")) {
+        CompactChoice(
+            title = l.t("Wide HUD", "HUD largo", "HUD ancho"),
+            subtitle = l.t("Adapts health/ki bars to widescreen.", "Adapta barras de vida e ki à tela larga.", "Adapta barras de vida y ki a pantalla ancha."),
+            options = listOf(l.t("Edges", "Bordas", "Bordes") to 0, l.t("Long bars", "Barras longas", "Barras largas") to 1, "4:3" to 2),
+            selected = v.get("hud_layout", 0).coerceIn(0, 2),
+        ) { v.set("hud_layout", it) }
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Menus in 4:3", "Menus em 4:3", "Menús en 4:3"),
+            checked = v.get("menus_43", 0) != 0,
+        ) { v.set("menus_43", if (it) 1 else 0) }
+        CompactDivider()
+        CompactChoice(
+            title = l.t("Side bars", "Barras laterais", "Barras laterales"),
+            options = listOf(l.t("Black", "Preto", "Negro") to 0, l.t("Border", "Moldura", "Marco") to 1, l.t("Panels", "Painéis", "Paneles") to 2),
+            selected = v.get("side_bars", 0).coerceIn(0, 2),
+        ) { v.set("side_bars", it) }
+        CompactDivider()
+        CompactChoice(
+            title = l.t("Character select style", "Seleção de personagens", "Selección de personajes"),
+            subtitle = l.t("New 3D pedestal vs classic PS2 screen.", "Novo estilo 3D vs tela clássica de PS2.", "Nuevo estilo 3D vs pantalla clásica."),
+            options = listOf(l.t("New 3D", "Novo 3D", "Nuevo 3D") to 0, l.t("Classic", "Clássico", "Clásico") to 1),
+            selected = if (v.get("select_classic", 0) != 0) 1 else 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("select_classic", it) }
+    }
+
+    val fontGroups = listOf(
+        Triple("menu_font_id", "fonts_menu", l.t("Menu font", "Fonte menus", "Fuente menús")),
+        Triple("battle_font_id", "fonts_battle", l.t("Battle font", "Fonte luta", "Fuente pelea")),
+        Triple("text_font_id", "fonts_text", l.t("Dialogue font", "Fonte diálogos", "Fuente diálogos")),
+    ).map { (key, list, title) ->
+        val options = v.texts[list].orEmpty().split('|').mapNotNull { e ->
+            val id = e.substringBefore(':').toIntOrNull() ?: return@mapNotNull null
+            val name = e.substringAfter(':', "").ifEmpty { "Original" }
+            name to id
+        }.ifEmpty { listOf("Original" to 0) }
+        Triple(key, title, options)
+    }
+    if (fontGroups.any { it.third.size > 1 }) {
+        CompactGroup(l.t("Fonts", "Fontes", "Fuentes")) {
+            var first = true
+            fontGroups.forEach { (key, title, options) ->
+                if (options.size > 1) {
+                    if (!first) CompactDivider()
+                    first = false
+                    val cur = v.get(key, 0)
+                    val best = options.minByOrNull { kotlin.math.abs(it.second - cur) }?.second ?: 0
+                    CompactChoice(title = title, options = options, selected = best) { v.set(key, it) }
+                }
+            }
+        }
+    }
+
+    if (!bt4) {
+        CompactGroup(l.t("Script Mods", "Mods em Lua", "Mods en Lua")) {
+            CompactAction(
+                title = l.t("Manage Lua scripts", "Gerenciar mods Lua", "Gestionar mods Lua"),
+                subtitle = l.t("HUD, camera and look mods (safe online).", "HUD, câmera e visual (seguro no online).", "HUD, cámara y aspecto (seguro online)."),
+                icon = Icons.Rounded.Extension,
+                primary = true,
+            ) { closeMenu(); MenuBridge.action(MenuBridge.ACTION_MODS) }
+        }
+    }
+}
+
+@Composable
+private fun OnlineTab(l: OverlayLang, v: MenuValues) {
+    CompactGroup(l.t("Online Options", "Opções Online", "Opciones Online")) {
+        CompactSwitch(
+            title = l.t("Show rival chat", "Mostrar chat do rival", "Mostrar chat rival"),
+            subtitle = l.t("Displays live chat messages during matches.", "Mostra mensagens do oponente na partida.", "Muestra mensajes del rival en partida."),
+            checked = v.get("chat", 1) != 0,
+        ) { v.set("chat", if (it) 1 else 0) }
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Allow spectators", "Permitir espectadores", "Permitir espectadores"),
+            subtitle = l.t("Up to 6 viewers in hosted rooms.", "Até 6 pessoas assistindo suas salas.", "Hasta 6 personas viendo tus salas."),
+            checked = v.get("net_spectators", 1) != 0,
+        ) { v.set("net_spectators", if (it) 1 else 0) }
+    }
+}
+
+@Composable
+private fun ExtrasTab(l: OverlayLang, v: MenuValues) {
+    val online = v.get("online", 0) != 0
+
+    if (!online) {
+        CompactGroup(l.t("Game Speed", "Velocidade do Jogo", "Velocidad del Juego")) {
+            CompactSlider(
+                title = l.t("Speed", "Velocidade", "Velocidad"),
+                value = v.get("game_speed", 100),
+                range = 50..200,
+                step = 1,
+                unit = "%",
+            ) { v.set("game_speed", it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val curSpd = v.get("game_speed", 100)
+                listOf(100, 114, 150).forEach { pct ->
+                    SmallPillButton("$pct%", selected = curSpd == pct) { v.set("game_speed", pct) }
+                }
+            }
+        }
+    }
+
+    CompactGroup(l.t("Unlock All", "Desbloquear Tudo", "Desbloquear Todo")) {
+        var sure by remember { mutableStateOf(false) }
+        var unlockedNow by remember { mutableStateOf(false) }
+        val done = unlockedNow || v.get("unlock_done", 0) != 0
+        if (done) {
+            CompactNote(l.t("Everything unlocked. Save in-game to keep.", "Tudo desbloqueado. Salve no jogo para manter.", "Todo desbloqueado. Guarda en el juego para conservar."))
+        } else if (!sure) {
+            CompactAction(
+                title = l.t("Unlock all characters & items", "Desbloquear tudo", "Desbloquear todo"),
+                subtitle = l.t("Use from main menu. Permanent once saved.", "Use no menu principal. Fica salvo no save.", "Úsalo en el menú principal."),
+                icon = Icons.Rounded.LockOpen,
+                primary = true,
+            ) { sure = true }
+        } else {
+            CompactNote(l.t("Confirm? Cannot be undone once saved.", "Confirmar? Não pode desfazer após salvar.", "¿Confirmar? No se deshace tras guardar."))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { v.set("unlock_all", 1); sure = false; unlockedNow = true },
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) { Text(l.t("Unlock", "Desbloquear", "Desbloquear"), fontSize = 11.5.sp) }
+                OutlinedButton(
+                    onClick = { sure = false },
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) { Text(l.t("Cancel", "Cancelar", "Cancelar"), fontSize = 11.5.sp) }
+            }
+        }
+    }
+
+    CompactGroup(l.t("Startup", "Inicialização", "Inicio")) {
+        CompactSwitch(
+            title = l.t("Skip logos", "Pular logos", "Saltar logos"),
+            checked = v.get("skip_logos", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("skip_logos", if (it) 1 else 0) }
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Skip intro video", "Pular abertura", "Saltar apertura"),
+            checked = v.get("skip_intro", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("skip_intro", if (it) 1 else 0) }
+        CompactDivider()
+        CompactSwitch(
+            title = l.t("Skip copyright", "Pular copyright", "Saltar copyright"),
+            checked = v.get("skip_copyright", 0) != 0,
+            restartLabel = l.restartLabel,
+        ) { v.set("skip_copyright", if (it) 1 else 0) }
+    }
+}
