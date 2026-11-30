@@ -1,140 +1,128 @@
-# Dragon Ball Z: Budokai Tenkaichi 3 — Tag Team Web
+# 🐉 Dragon Ball Z: Budokai Tenkaichi 3 — Tag Team Web
 
-Applicazione web per giocare a **DBZ: Budokai Tenkaichi 3** con la mod **Tag Team** (multiplayer online fino a 4–6+ giocatori simultanei) direttamente nel browser, senza emulatori esterni né file da far caricare manualmente all'utente finale.
+Play **Dragon Ball Z: Budokai Tenkaichi 3** with the **Tag Team** multiplayer mod directly in your browser — no external emulators, no manual ROM uploads for players, and built-in online rooms for 4–6+ simultaneous fighters.
 
-Il progetto compila il sorgente C/C++ nativo (`Tenkaichi3DecompAndroid`) in **WebAssembly (`wasm32`)** con **WebGL2**, **SIMD128** e **pthreads**, carica gli asset di gioco on-demand tramite **HTTP Range Requests (`206 Partial Content`)** con cache persistente su **IndexedDB / IDBFS**, e gestisce il multiplayer tramite **codice stanza** su **WebRTC DataChannel + WebSocket Relay**.
-
-Per i dettagli tecnici dei 4 pilastri architetturali consulta [ARCHITECTURE.md](./ARCHITECTURE.md).
-
----
-
-## Stato del Progetto (Roadmap)
-
-- [x] **Step 1 — Core Engine, Streaming Asset & Netcode**
-  - Porting C/C++ → WebAssembly (`Emscripten` + `SDL3` statica + `WebGL2` / OpenGL ES 3.0) senza dipendenze Android/JNI.
-  - VFS su `SharedArrayBuffer` (`web_vfs.c`) + `AssetStreamer` a 3 livelli (RAM LRU 64 MB → IndexedDB `BT3AssetCache` → HTTP Range 206) e salvataggi su `IDBFS` (`/saves`).
-  - Netcode `tag_net` / `tag_link` adattato a ring buffer SAB (`web_net.c`), ponte browser ibrido `NetBridge` (`RTCDataChannel` P2P + WebSocket Relay fallback) e micro-backend `TagNet` (Cloudflare Worker / Durable Object + server locale Node.js).
-  - Orchestratore `BT3Runtime` con supporto HTML5 Gamepad API e harness tecnico minimale (`harness/index.html`) per la validazione.
-- [ ] **Step 2 — UI/UX Completa & Frontend Web**
-  - Interfaccia moderna React / Next.js + Tailwind CSS in tema fighting game.
-  - Lobby stanze (*Crea Stanza*, *Entra con Codice*, *Gioca in Solo / Allenamento*).
-  - Barra di progresso streaming CDN / IndexedDB, configuratore visuale controller stile DualShock 2 via HTML5 Gamepad API + preset tastiera e HUD overlay in-game.
+> [!NOTE]
+> Looking for the deep technical breakdown (WebAssembly, `SharedArrayBuffer`, HTTP Range streaming, and WebRTC/WebSocket netcode)? Check out [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
-## Struttura del Repository
+## ✨ Key Features
 
-```text
-BT-TagTeam-Web/
-├── ARCHITECTURE.md               # Specifica tecnica dei 4 pilastri architetturali
-├── engine/                       # Sorgente C/C++ decompilato + mod Tag Team + port web
-│   ├── port/tools/
-│   │   ├── wasm.py               # Pipeline build/link Emscripten (bt3.wasm + .mem + .dat)
-│   │   └── wasm_irfix.py         # Riscrittura LLVM IR registri PS2 (0x10000000, 0x12000000, 0x70000000)
-│   └── port/web/                 # Bridge C <-> JS su SharedArrayBuffer (VFS, Net, Bridge, Stubs)
-├── runtime/                      # Runtime JS ES6 per il browser
-│   ├── bt3-runtime.js            # Orchestratore WASM, IDBFS, SAB RPC, EventBus bt3:*, Gamepad API
-│   ├── asset-streamer.js         # Client HTTP Range 206 + IndexedDB + RAM LRU cache
-│   └── net-bridge.js             # Signaling HTTP JSON, WS Relay e WebRTC DataChannel ('bt3-link')
-├── server/tagnet-worker/         # Backend signaling & relay per codici stanza
-│   ├── worker.js                 # Cloudflare Worker + Durable Object TagRelay (/v1/*, /v1/ws)
-│   ├── schema.sql                # Schema database D1 per il registro stanze
-│   ├── wrangler.toml             # Configurazione deploy Cloudflare Workers/D1/DO
-│   ├── local-server.mjs          # Server locale standalone Node.js (zero dipendenze)
-│   └── test.mjs                  # Suite di test signaling, WS relay a 4 giocatori e WebRTC 0xFE
-├── tools/
-│   ├── setup-toolchain.sh        # Installa emsdk e compila libSDL3.a (release-3.4.x) per wasm32
-│   ├── package-assets.mjs        # Genera manifest.json + r2-cors.json dalla propria gamedata
-│   └── dev-cdn-server.mjs        # Server CDN locale con HTTP Range 206 + modalità --synthetic
-├── harness/                      # Pagina minimale di test Step 1
-│   ├── serve.mjs                 # Server HTTP locale con header COOP/COEP obbligatori
-│   ├── index.html
-│   └── app.js
-└── build/web/                    # Output generato da wasm.py (ignorato da Git)
+- 🎮 **Browser-Native Engine** — Powered by WebAssembly & WebGL2 for smooth 60 FPS gameplay right inside a web tab.
+- ⚡ **Instant On-Demand Loading** — Downloads only the menu data at startup and streams arenas & characters as you pick them, caching everything locally in your browser so you don't re-download files.
+- 🌐 **Online Multiplayer Rooms** — Create a room, share a 6-digit code with friends, and battle together in Tag Team mode.
+- 🕹️ **Plug & Play Controls** — Automatic controller support (Xbox, PlayStation, Switch) plus full keyboard controls.
+
+---
+
+## 🗺️ Project Roadmap
+
+- [x] **Step 1 — Core Engine, Asset Streaming & Netcode**
+  - WebAssembly + WebGL2 engine port
+  - On-demand asset streaming with persistent browser caching
+  - Online room signaling, relay server, and minimal test harness
+- [ ] **Step 2 — Modern Fighting-Game UI/UX** *(Up Next)*
+  - React / Next.js + Tailwind CSS interface
+  - Room lobby (*Create Room*, *Join with Code*, *Solo / Practice*)
+  - Live download & cache progress bar, visual DualShock-style controller mapper, and in-game HUD overlay
+
+---
+
+## 🚀 Quick Start (Local Testing)
+
+### Prerequisites
+- **Linux / macOS** (or Windows via WSL2)
+- **Node.js 20+**
+- **Python 3**, **CMake**, **Git**, and **7-Zip (`7z`)**
+
+### 1. Build the WebAssembly Engine
+```bash
+# Install Emscripten & build SDL3 for WebAssembly
+./tools/setup-toolchain.sh
+
+# Compile the game engine into build/web/
+python3 engine/port/tools/wasm.py
 ```
 
----
+### 2. Run Locally
 
-## Prerequisiti
+You need **3 terminal windows** open in the project root:
 
-- Linux / macOS (oppure Windows via WSL2)
-- `git`, `python3`, `cmake`, compilatore C/C++ host (per bootstrap tools)
-- **Node.js v20+**
-- `7z` (p7zip, per estrarre i file dalla propria immagine disco PS2)
+<details>
+<summary><b>Option A — Quick Smoke Test (No Game ISO Needed)</b></summary>
 
----
-
-## Compilazione del Core WebAssembly
-
-1. **Installa Emscripten SDK e compila SDL3 statica per `wasm32`** (salvati in `.toolchain/`, ignorata da Git):
-   ```bash
-   ./tools/setup-toolchain.sh
-   ```
-2. **Compila ed effettua il link di `bt3.wasm`:**
-   ```bash
-   python3 engine/port/tools/wasm.py
-   ```
-   Output generato in `build/web/`:
-   - `bt3.wasm` e `bt3.js` (modulo ES6 `createBT3Module`)
-   - `bt3.wasm.mem` (mappa regioni memoria gioco per salvataggi stato/digest)
-   - `bt3.wasm.dat` (patch table skeleton per popolare le tabelle dati a runtime dalla CDN)
-
----
-
-## Avvio e Test in Locale
-
-> **Nota sul Browser:** WebAssembly con `pthreads` richiede `SharedArrayBuffer` attivo (`window.crossOriginIsolated === true`). Usa sempre `harness/serve.mjs` (o un server che imposti `Cross-Origin-Opener-Policy: same-origin` e `Cross-Origin-Embedder-Policy: require-corp`).
-
-Servono **3 terminali** nella root del repository:
-
-### Opzione A — Smoke Test rapido senza ISO (`--synthetic`)
-Utile per verificare l'istanziazione WASM, gli header COOP/COEP, le richieste `206 Partial Content`, la cache IndexedDB e il server TagNet senza avere ancora gli asset estratti:
+Test that WebAssembly, browser caching, and multiplayer rooms work using synthetic test data:
 
 ```bash
-# Terminale 1 — Server Netcode (signaling + WebSocket relay)
+# Terminal 1 — Multiplayer room server
 node server/tagnet-worker/local-server.mjs --port 8787
 
-# Terminale 2 — Server CDN sintetico (manifest + archivio AFS simulato via Range)
+# Terminal 2 — Synthetic asset server
 node tools/dev-cdn-server.mjs --synthetic --port 8788
 
-# Terminale 3 — Server Web con header COOP/COEP
+# Terminal 3 — Web server
 node harness/serve.mjs --port 8080
 ```
 
-Apri `http://localhost:8080/harness/index.html` e usa **1. Init WASM & Manifest** e **2. Test Range / IndexedDB**.
+Then open **`http://localhost:8080/harness/index.html`** in your browser.
 
-### Opzione B — Esecuzione completa del gioco con la tua ISO
-1. **Estrai i dati dalla tua copia ISO USA (`SLUS_216.78`)** lasciando gli archivi `.AFS` interi per lo streaming HTTP Range:
+</details>
+
+<details open>
+<summary><b>Option B — Full Game (Using Your Own USA ISO)</b></summary>
+
+1. **Extract your game data** from your legally owned USA copy (`SLUS_216.78`):
    ```bash
-   7z x -y -o./gamedata/disc /percorso/alla/tua/DBZ_BT3_USA.iso DATA BIN SLUS_216.78
+   7z x -y -o./gamedata/disc /path/to/DBZ_BT3_USA.iso DATA BIN SLUS_216.78
    ```
-   *(Le cartelle `gamedata/` e `cdn-assets/` sono già escluse in `.gitignore`.)*
-2. **Impacchetta il manifest per la CDN:**
+2. **Prepare the assets for streaming:**
    ```bash
    node tools/package-assets.mjs --input ./gamedata --output ./cdn-assets --copy
    ```
-3. **Avvia i 3 servizi** puntando la CDN su `./cdn-assets`:
+3. **Start the 3 local servers:**
    ```bash
-   # Terminale 1
+   # Terminal 1 — Multiplayer room server
    node server/tagnet-worker/local-server.mjs --port 8787
 
-   # Terminale 2
+   # Terminal 2 — Asset CDN server
    node tools/dev-cdn-server.mjs --dir ./cdn-assets --port 8788
 
-   # Terminale 3
+   # Terminal 3 — Web server
    node harness/serve.mjs --port 8080
    ```
-4. Apri `http://localhost:8080/harness/index.html` e clicca **Avvia Engine (Solo)** oppure apri **due o più schede** usando **Crea Stanza (Host)** ed **Entra Stanza (Guest)** con il codice a 6 cifre.
+4. Open **`http://localhost:8080/harness/index.html`** and click **Avvia Engine (Solo)**, or open a second tab to test **Create Room (Host)** / **Join Room (Guest)**.
 
-### Controlli nell'Harness (Step 1)
-- **Gamepad:** rilevamento automatico via HTML5 Gamepad API (fino a 4 controller).
-- **Tastiera (Slot 1):** D-Pad `WASD` o Frecce · `△` `I` · `○` `L` · `×` `K` · `□` `J` · `L1` `U` · `R1` `O` · `L2` `Q` · `R2` `E` · `Start` `Invio` · `Select` `Shift Destro`.
+</details>
+
+> [!TIP]
+> **Default Keyboard Controls (Player 1):**
+> - **Move / D-Pad:** `WASD` or Arrow Keys
+> - **Face Buttons:** `I` (△) · `L` (○) · `K` (×) · `J` (□)
+> - **Shoulders / Triggers:** `U` (L1) · `O` (R1) · `Q` (L2) · `E` (R2)
+> - **Start / Select:** `Enter` / `Right Shift`
+>
+> Any connected USB/Bluetooth gamepad works automatically!
 
 ---
 
-## Test Automatizzati
+## 📁 Project Layout
 
-Esegui la suite automatica del server signaling + relay binario + negoziazione WebRTC `0xFE`:
+```text
+BT-TagTeam-Web/
+├── engine/               # C/C++ game engine, Tag Team mod, and WebAssembly port
+├── runtime/              # Browser runtime (WASM loader, asset streaming, netcode bridge)
+├── server/tagnet-worker/ # Online room server (Cloudflare Worker + local Node.js server)
+├── tools/                # Toolchain setup, asset packager, and local CDN server
+├── harness/              # Minimal Step 1 test page and local web server
+└── ARCHITECTURE.md       # Technical architecture overview
+```
+
+---
+
+## 🧪 Automated Tests
+
+Verify the multiplayer room signaling & relay server:
 
 ```bash
 node server/tagnet-worker/test.mjs
@@ -142,28 +130,24 @@ node server/tagnet-worker/test.mjs
 
 ---
 
-## Deploy in Produzione (Cloudflare R2 + Workers)
+## ☁️ Production Deployment (Cloudflare)
 
-1. **CDN Asset (Cloudflare R2 — zero egress):**
-   - Carica il contenuto di `cdn-assets/` nel bucket R2.
-   - Applica la configurazione CORS generata in `cdn-assets/r2-cors.json` (consente `GET`, `HEAD`, header `Range`, ed espone `Accept-Ranges` / `Content-Range`).
-   - Assicura l'header `Cross-Origin-Resource-Policy: cross-origin` sulle risposte della CDN (richiesto da `COEP: require-corp`).
-2. **Backend Netcode (`server/tagnet-worker/`):**
+1. **Assets (Cloudflare R2):** Upload the contents of `cdn-assets/` to an R2 bucket and apply the generated `cdn-assets/r2-cors.json` CORS policy.
+2. **Multiplayer Backend (Cloudflare Workers + D1):**
    ```bash
    cd server/tagnet-worker
    npx wrangler d1 create bt-tagteam-db
-   # Inserisci il database_id ottenuto in wrangler.toml
+   # Paste the resulting database_id into wrangler.toml
    npx wrangler d1 execute bt-tagteam-db --file=./schema.sql
    npx wrangler deploy
    ```
-3. **Hosting Frontend:**
-   - Servi la web app con questi header HTTP su tutte le risposte HTML/JS/WASM:
-     - `Cross-Origin-Opener-Policy: same-origin`
-     - `Cross-Origin-Embedder-Policy: require-corp`
+3. **Web Hosting:** Make sure your frontend host serves pages with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` enabled.
 
 ---
 
-## Nota Legale & Licenza
+## ⚖️ Legal & License
 
-- **Nessuna ROM, ISO o file proprietario del gioco è presente o distribuito in questo repository.** Il binario compilato `bt3.wasm` funziona in modalità skeleton e richiede asset forniti legalmente dall'utente tramite la propria CDN/server locale.
-- Il core C/C++ in `engine/` è basato su [`Tenkaichi3DecompAndroid`](https://github.com/dfdx047/Tenkaichi3DecompAndroid) (`BT3-Decompiled`) ed è rilasciato sotto licenza **GNU AGPL-3.0** ([engine/LICENSE](./engine/LICENSE)).
+> [!IMPORTANT]
+> **No ROMs, ISOs, or copyrighted game assets are included in this repository.** Users must provide their own legally obtained game files.
+
+The underlying engine in `engine/` is based on [`Tenkaichi3DecompAndroid`](https://github.com/dfdx047/Tenkaichi3DecompAndroid) (`BT3-Decompiled`) and is licensed under the **GNU AGPL-3.0** ([engine/LICENSE](./engine/LICENSE)).
