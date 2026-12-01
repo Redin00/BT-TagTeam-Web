@@ -112,7 +112,7 @@ Then open **`http://localhost:8080/harness/index.html`** in your browser.
 BT-TagTeam-Web/
 ├── engine/               # C/C++ game engine, Tag Team mod, and WebAssembly port
 ├── runtime/              # Browser runtime (WASM loader, asset streaming, netcode bridge)
-├── server/tagnet-worker/ # Online room server (Cloudflare Worker + local Node.js server)
+├── server/tagnet-worker/ # Online room & relay server (Node.js)
 ├── tools/                # Toolchain setup, asset packager, and local CDN server
 ├── harness/              # Minimal Step 1 test page and local web server
 └── ARCHITECTURE.md       # Technical architecture overview
@@ -130,18 +130,19 @@ node server/tagnet-worker/test.mjs
 
 ---
 
-## ☁️ Production Deployment (Cloudflare)
+## ☁️ Production Deployment
 
-1. **Assets (Cloudflare R2):** Upload the contents of `cdn-assets/` to an R2 bucket and apply the generated `cdn-assets/r2-cors.json` CORS policy.
-2. **Multiplayer Backend (Cloudflare Workers + D1):**
-   ```bash
-   cd server/tagnet-worker
-   npx wrangler d1 create bt-tagteam-db
-   # Paste the resulting database_id into wrangler.toml
-   npx wrangler d1 execute bt-tagteam-db --file=./schema.sql
-   npx wrangler deploy
-   ```
-3. **Web Hosting:** Make sure your frontend host serves pages with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` enabled.
+You can host everything on **one domain** on your VPS, optionally offloading the large game assets (`cdn-assets/`) to **Cloudflare R2**.
+
+> [!IMPORTANT]
+> Your web server **must** send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so WebAssembly pthreads work.
+
+- **Web App & Multiplayer (Own VPS — Nginx/Caddy + Node.js):**
+  1. Serve `build/web/`, `runtime/`, and `harness/` statically.
+  2. Run `node server/tagnet-worker/local-server.mjs --port 8787` (via `pm2` or `systemd`) and reverse-proxy `/v1/` (with WebSocket upgrade) to `127.0.0.1:8787`.
+- **Game Assets (`cdn-assets/`):**
+  - **On the same VPS:** Serve `cdn-assets/` statically (Nginx/Caddy handle HTTP `206` Range requests out of the box — disable `gzip` on `/cdn-assets/`).
+  - **Or on Cloudflare R2 (CDN only):** Upload `cdn-assets/` with `rclone` (multipart upload for the large `.AFS` files), apply `cdn-assets/r2-cors.json`, and add `Cross-Origin-Resource-Policy: cross-origin`.
 
 ---
 

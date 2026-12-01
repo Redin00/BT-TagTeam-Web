@@ -40,7 +40,22 @@ extern int Port_PageAspectMilli(void); /* plat_stub.c: 4:3 while the menus run, 
 #define GL_ES 0
 #endif
 #ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <math.h>
 #include "../../web/web_bridge.h"
+
+#define WEB_MAX_FRAME_PIXELS (1920u * 1080u)
+static void web_clamp_size(int *sw, int *sh) {
+    if (*sw <= 0 || *sh <= 0) return;
+    uint64_t pixels = (uint64_t)(uint32_t)(*sw) * (uint64_t)(uint32_t)(*sh);
+    if (pixels > WEB_MAX_FRAME_PIXELS) {
+        double scale = sqrt((double)WEB_MAX_FRAME_PIXELS / (double)pixels);
+        int nw = (int)((double)(*sw) * scale);
+        int nh = (int)((double)(*sh) * scale);
+        *sw = nw > 64 ? nw : 64;
+        *sh = nh > 64 ? nh : 64;
+    }
+}
 #endif
 int gGsNoBcTextures; /* gs_draw.c: the renderer cannot take BC1-BC3 (DXT) textures: a pack's .dds are unpacked to RGBA */
 
@@ -228,9 +243,19 @@ static void (*glClipControl)(GLenum, GLenum); /* optional: GL 4.5 / ARB_clip_con
 static int sHasClipControl;
 
 static int load_gl(void) {
+#ifdef __EMSCRIPTEN__
+#define LOAD(name, ret, args, callargs) \
+    name = (ret (*) args)SDL_GL_GetProcAddress(#name); \
+    if (!name && strcmp(#name, "glEnablei") != 0 && strcmp(#name, "glDisablei") != 0 && \
+        strcmp(#name, "glColorMaski") != 0 && strcmp(#name, "glMapBufferRange") != 0 && \
+        strcmp(#name, "glUnmapBuffer") != 0) { \
+        fprintf(stderr, "bt3: gl: missing GL entry point %s\n", #name); return 0; \
+    }
+#else
 #define LOAD(name, ret, args, callargs) \
     name = (ret (*) args)SDL_GL_GetProcAddress(#name); \
     if (!name) { fprintf(stderr, "bt3: gl: missing GL entry point %s\n", #name); return 0; }
+#endif
     GL_FUNCS(LOAD)
 #undef LOAD
     return 1;
@@ -268,6 +293,11 @@ static GLuint make_program(const unsigned char *vsrc, const unsigned char *fsrc,
     GLuint v = compile(GL_VERTEX_SHADER, vt, tag), f = compile(GL_FRAGMENT_SHADER, ft, tag), p;
     GLint ok = 0, i;
     free(vt); free(ft);
+    if (!v || !f) {
+        if (v) glDeleteShader(v);
+        if (f) glDeleteShader(f);
+        return 0;
+    }
     p = glCreateProgram();
     glAttachShader(p, v);
     glAttachShader(p, f);
@@ -319,6 +349,11 @@ static GLuint make_present_program(void) {
         "void main() { o = texture(tex, vUv * uvScale); }\n";
     GLuint v = compile(GL_VERTEX_SHADER, vs, "present.vs"), f = compile(GL_FRAGMENT_SHADER, fs, "present.fs"), p;
     GLint ok = 0;
+    if (!v || !f) {
+        if (v) glDeleteShader(v);
+        if (f) glDeleteShader(f);
+        return 0;
+    }
     p = glCreateProgram();
     glAttachShader(p, v);
     glAttachShader(p, f);
@@ -868,8 +903,12 @@ static int gl_init(void) {
     gsTargetW = sTW; /* (gs_draw.c: a target read as a texture is addressed in this size) */
     gsTargetH = sTH;
 
+    sWindow = GsDraw_WindowCreate(1);
+    if (sWindow == NULL) { return 0; }
+    if (getenv("BT3_GL_TRACE") != NULL) { fprintf(stderr, "gl: the window is there\n"); }
 #if GL_ES
-    /* OpenGL ES 3.2 on Android; OpenGL ES 3.0 (WebGL2) on Emscripten. */
+    /* OpenGL ES 3.2 on Android; OpenGL ES 3.0 (WebGL2) on Emscripten.
+       Applied after GsDraw_WindowCreate() because SDL_Init(SDL_INIT_VIDEO) resets gl_config defaults. */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 #ifdef __EMSCRIPTEN__
@@ -879,21 +918,42 @@ static int gl_init(void) {
 #endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);   /* (the window's own buffer is only presented to) */
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-#endif
-    sWindow = GsDraw_WindowCreate(1);
-    if (sWindow == NULL) { return 0; }
-    if (getenv("BT3_GL_TRACE") != NULL) { fprintf(stderr, "gl: the window is there\n"); }
-#if !GL_ES
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 #endif
     if (getenv("BT3_GPU_DEBUG") != NULL) { SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG); }
     if (getenv("BT3_GL_TRACE") != NULL) { fprintf(stderr, "gl: window made, creating the context\n"); }
+#ifdef __EMSCRIPTEN__
+    {
+        int sw = 0, sh = 0;
+        const char *cid = SDL_GetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR);
+        SDL_GetWindowSizeInPixels(sWindow, &sw, &sh);
+        if (sw < 64 || sh < 64) { sw = 960; sh = 540; }
+        web_clamp_size(&sw, &sh);
+        if (cid == NULL || cid[0] == '\0') { cid = "#bt3-canvas"; }
+        if (cid[0] == '#') { cid++; }
+        EM_ASM({
+            var id = UTF8ToString($0);
+            var oc = new OffscreenCanvas($1, $2);
+            var entry = {};
+            entry.offscreenCanvas = oc;
+            entry.id = id;
+            GL.offscreenCanvases[id] = entry;
+            Module['canvas'] = oc;
+            Module['canvas'].id = id;
+        }, cid, sw, sh);
+    }
+#endif
     sCtx = SDL_GL_CreateContext(sWindow);
     if (getenv("BT3_GL_TRACE") != NULL) { fprintf(stderr, "gl: context %p (%s)\n", (void *)sCtx, sCtx == NULL ? SDL_GetError() : "ok"); }
     if (sCtx == NULL || !SDL_GL_MakeCurrent(sWindow, sCtx)) {
+#ifdef __EMSCRIPTEN__
+        fprintf(stderr, "bt3: gl: no %s context: %s\n", GL_ES ? "OpenGL ES 3.0 (WebGL2)" : "GL 3.3 core", SDL_GetError());
+#else
         fprintf(stderr, "bt3: gl: no %s context: %s\n", GL_ES ? "OpenGL ES 3.2" : "GL 3.3 core", SDL_GetError());
+#endif
         gl_give_up();
         return 0;
     }
@@ -1185,6 +1245,53 @@ static void gl_heartbeat(void) {
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+static void web_present_bitmap(void) {
+    int sw = 0, sh = 0;
+    uintptr_t box = WebBT3_GetFrameMailboxPtr();
+    SDL_GetWindowSizeInPixels(sWindow, &sw, &sh);
+    web_clamp_size(&sw, &sh);
+    if (box == 0) return;
+    EM_ASM({
+        var ctx = GL.currentContext;
+        if (!ctx || !ctx.GLctx) return;
+        var gl = ctx.GLctx;
+        var oc = gl.canvas;
+        if (!oc || gl.isContextLost()) return;
+        var bw = oc.width | 0;
+        var bh = oc.height | 0;
+        var byteLen = bw * bh * 4;
+        var base = $2 >> 2;
+        var cap = HEAPU32[base + 6];
+        if (bw > 0 && bh > 0 && byteLen <= cap) {
+            if (!globalThis.__bt3ReadBuf || globalThis.__bt3ReadBuf.byteLength !== byteLen) {
+                globalThis.__bt3ReadBuf = new Uint8Array(byteLen);
+            }
+            gl.bindFramebuffer(0x8CA8, null);
+            gl.bindBuffer(0x88EB, null);
+            gl.pixelStorei(0x0D05, 1);
+            gl.readPixels(0, 0, bw, bh, 0x1908, 0x1401, globalThis.__bt3ReadBuf);
+            var curSlot = Atomics.load(HEAP32, base + 1) & 1;
+            var nextSlot = curSlot ^ 1;
+            var dstPtr = HEAPU32[base + 4 + nextSlot];
+            if (dstPtr) {
+                HEAPU8.set(globalThis.__bt3ReadBuf, dstPtr);
+                Atomics.store(HEAP32, base + 2, bw);
+                Atomics.store(HEAP32, base + 3, bh);
+                Atomics.store(HEAP32, base + 1, nextSlot);
+                Atomics.add(HEAP32, base + 0, 1);
+            }
+        }
+        var w = $0;
+        var h = $1;
+        if (w > 0 && h > 0 && (oc.width !== w || oc.height !== h)) {
+            oc.width = w;
+            oc.height = h;
+        }
+    }, sw, sh, (uint32_t)box);
+}
+#endif
+
 /* While the game is paused (the settings window open, plat_stub.c): the last picture again with the window on it, and
    the window's events. 0: not this renderer, or nothing shown yet (the game goes on). */
 int GsGl_PauseFrame(void) {
@@ -1195,6 +1302,9 @@ int GsGl_PauseFrame(void) {
     present_picture(sLastBest);
     Ui_DrawGL();
     SDL_GL_SwapWindow(sWindow);
+#ifdef __EMSCRIPTEN__
+    web_present_bitmap();
+#endif
     SDL_Delay(8); /* (nothing moves behind the window: about 100 pictures a second are plenty, and spare the battery) */
     return 1;
 }
@@ -1505,6 +1615,9 @@ static void frame_end(void) {
     }
     Ui_DrawGL(); /* the overlay, over the presented picture */
     SDL_GL_SwapWindow(sWindow);
+#ifdef __EMSCRIPTEN__
+    web_present_bitmap();
+#endif
     /* BT3_GL_WINSHOT=<n>: dump the window's own framebuffer every n frames (what the user sees) */
     if (getenv("BT3_GL_WINSHOT") != NULL && atoi(getenv("BT3_GL_WINSHOT")) > 0 && (int)gGsFrame % atoi(getenv("BT3_GL_WINSHOT")) == 0) {
         int sw, sh, x, y;

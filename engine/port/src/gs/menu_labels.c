@@ -37,6 +37,9 @@
 #endif
 #include "menu_labels.h"
 #include "../../../include/menu/tbo_art.h"
+#ifdef __EMSCRIPTEN__
+#include "web_vfs.h"
+#endif
 
 /* namefont.c again, as this file's own: the functions the game calls get other names, the variables are static. */
 #define Port_NameFontSheets MenuLabels_NameSheets_
@@ -1756,6 +1759,11 @@ static int ml_read_one(MlCtx *c, const char *dataDir, int i, int anyDisc) {
             fclose(fp);
             fp = NULL;
         }
+#ifdef __EMSCRIPTEN__
+        if (fp == NULL && WebVfs_IsEnabled()) {
+            fp = WebVfs_OpenFile(rel, &span);
+        }
+#endif
     }
     if (fp == NULL) {
         ml_fail(c, "%s is missing (the game data of the USA release, SLUS-21678, is needed)", path);

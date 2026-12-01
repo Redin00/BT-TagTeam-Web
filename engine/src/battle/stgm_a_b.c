@@ -114,6 +114,9 @@ s32 McCard_GetInfo(s32 port) {
         return 0;
     }
     /* Past step 1 nothing is returned (v0 still holds the 1 of the step comparison). */
+#ifdef PORT
+    return 1;
+#endif
 }
 
 /* The same, waiting for the result inside the call. */
@@ -159,6 +162,9 @@ s32 McCard_CheckChange(s32 port) {
         gMcCardStep++;
         return 1;
     }
+#ifdef PORT
+    return 1;
+#endif
 }
 
 /* Formats the card: 1 when the format finished without error (or when called past its last step). */
@@ -893,6 +899,9 @@ s32 McCard_FindSystemSave(s32 port) {
         return 0;
     }
     /* Past step 1 nothing is returned (v0 still holds the 1 of the step comparison). */
+#ifdef PORT
+    return 1;
+#endif
 }
 
 /* The same for the directory of a save request. */
@@ -923,6 +932,9 @@ s32 McCard_FindSave(s32 port, McCardFile *file) {
         return 0;
     }
     /* Past step 1 nothing is returned. */
+#ifdef PORT
+    return 1;
+#endif
 }
 
 /*

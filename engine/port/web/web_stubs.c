@@ -6,6 +6,7 @@
 
 #include "../src/gs/gs_draw.h"
 #include "../src/gs/gs_internal.h"
+#include "../src/gs/net_update.h"
 #include "../src/gs/ui.h"
 
 /* ---- Helpers shared from excluded gs_gpu.c ---- */
@@ -219,7 +220,46 @@ void GsAstc_Queue(const char *src) { (void)src; }
 void Port_CrashInit(void) {}
 void Port_CrashStage(const char *s) { (void)s; }
 
-/* net_update.c stubs */
+/* net_update.c & gs_photo.cpp stubs */
+const char *Update_Version(void) { return "web-dev"; }
+void Update_Cleanup(void) {}
+void Update_Check(void) {}
+void Update_Status(UpdateStatus *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->current = "web-dev";
+    }
+}
+const char *Update_Notes(void) { return ""; }
+void Update_Download(void) {}
+void Update_Install(void) {}
+int Update_Relaunch(void) { return 0; }
+int Update_BlocksOnline(void) { return 0; }
+const char *Update_OnlineNote(void) { return ""; }
+int Update_LastResult(const char **version) {
+    if (version != NULL) *version = NULL;
+    return 0;
+}
+
+int GsPhoto_GLWanted(void) { return 0; }
+void GsPhoto_GLGive(const uint8_t *bottomUp, int w, int h, int rx, int ry, int rw, int rh) {
+    (void)bottomUp; (void)w; (void)h; (void)rx; (void)ry; (void)rw; (void)rh;
+}
+void GsCapture_PhotoWant(void) {}
+int GsCapture_PhotoCrop(int ix0, int iy0, int ix1, int iy1, uint8_t *out, int ow, int oh) {
+    (void)ix0; (void)iy0; (void)ix1; (void)iy1; (void)out; (void)ow; (void)oh;
+    return 0;
+}
+int GsCapture_PhotoSize(int *w, int *h) {
+    if (w != NULL) *w = 0;
+    if (h != NULL) *h = 0;
+    return 0;
+}
+int sceCdSearchFile(void *file, char *name) {
+    (void)file; (void)name;
+    return 0;
+}
+
 void NetUpdate_Start(void) {}
 void NetUpdate_Poll(void) {}
 int NetUpdate_Busy(void) { return 0; }

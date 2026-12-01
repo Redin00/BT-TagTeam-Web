@@ -79,6 +79,17 @@ export class BT3Runtime extends EventTarget {
     this.vfsPtr = 0;
     this.httpPtr = 0;
     this.relayPtr = 0;
+    this.frameBoxPtr = 0;
+    this._lastFrameSeq = 0;
+    this._presentBuf = null;
+    this._presentGl = null;
+    this._present2d = null;
+    this._presentTex = null;
+    this._presentTexW = 0;
+    this._presentTexH = 0;
+    this._presentProg = null;
+    this._presentVao = null;
+    this._presentImgData = null;
     this._readyPromise = null;
     this._ready = false;
     this._started = false;
@@ -86,6 +97,9 @@ export class BT3Runtime extends EventTarget {
     this._keyMask = 0;
     this._keyHandlersBound = false;
     this._lastTelemetry = null;
+    this._wasmDirUrl = '';
+    this._appAssetCache = new Map();
+    this._appAssetInflight = new Map();
   }
 
   /**
@@ -101,11 +115,29 @@ export class BT3Runtime extends EventTarget {
 
     const baseHref = typeof window !== 'undefined' ? window.location.href : import.meta.url;
     const wasmDirUrl = new URL('.', new URL(this.wasmJsUrl, baseHref)).href;
+    this._wasmDirUrl = wasmDirUrl;
 
-    const [{ default: createBT3Module }, datBuf, memBuf] = await Promise.all([
+    const preloadSpecs = [
+      ['fonts/fonts.tsv', '/fonts/fonts.tsv'],
+      ['fonts/kanit/Kanit-ExtraBoldItalic.ttf', '/fonts/kanit/Kanit-ExtraBoldItalic.ttf'],
+      ['fonts/fira/FiraSansCondensed-Bold.ttf', '/fonts/fira/FiraSansCondensed-Bold.ttf'],
+      ['fonts/dejavu/DejaVuSansCondensed-Bold.ttf', '/fonts/dejavu/DejaVuSansCondensed-Bold.ttf'],
+      ['fonts/dejavu/DejaVuSansCondensed.ttf', '/fonts/dejavu/DejaVuSansCondensed.ttf'],
+      ['fonts/anton/Anton-Regular.ttf', '/fonts/anton/Anton-Regular.ttf'],
+      ['translations/labels/en.json', '/gamedata/game-text/translations/labels/en.json'],
+      ['translations/port/en.json', '/gamedata/game-text/translations/port/en.json'],
+    ];
+
+    const [{ default: createBT3Module }, datBuf, memBuf, preloadedFiles] = await Promise.all([
       import(this.wasmJsUrl),
       fetchBuffer(this.datUrl),
       fetchBuffer(this.memUrl),
+      Promise.all(
+        preloadSpecs.map(async ([rel, memPath]) => ({
+          memPath,
+          buf: await fetchOptionalBuffer(wasmDirUrl + rel),
+        }))
+      ),
     ]);
 
     if (!opts.skipAssets && this.cdnBaseUrl) {
@@ -117,9 +149,19 @@ export class BT3Runtime extends EventTarget {
       resolveReady = res;
     });
 
+    if (this.canvas && !this._presentGl && !this._present2d) {
+      this.#initPresenter();
+    }
+    const dummyCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : undefined;
+    if (dummyCanvas) {
+      dummyCanvas.id = '__bt3_dummy_canvas';
+      dummyCanvas.width = 2;
+      dummyCanvas.height = 2;
+    }
+
     const runtime = this;
     const mod = await createBT3Module({
-      canvas: this.canvas || undefined,
+      canvas: dummyCanvas,
       locateFile(path) {
         return wasmDirUrl + path;
       },
@@ -129,26 +171,22 @@ export class BT3Runtime extends EventTarget {
       printErr(text) {
         runtime.#emit('bt3:log', { level: 'warn', text: String(text) });
       },
-      preRun: [
-        (m) => {
-          m.addRunDependency('bt3-fs-init');
-          try {
-            m.FS.mkdir('/saves');
-          } catch {}
-          try {
-            m.FS.mount(m.IDBFS, {}, '/saves');
-          } catch {}
-          m.FS.writeFile('/bt3.wasm.dat', new Uint8Array(datBuf));
-          m.FS.writeFile('/bt3.wasm.mem', new Uint8Array(memBuf));
-          m.FS.syncfs(true, (err) => {
-            if (err) {
-              runtime.#emit('bt3:log', { level: 'warn', text: `IDBFS syncfs init warning: ${err}` });
-            }
-            m.removeRunDependency('bt3-fs-init');
-          });
-        },
-      ],
       onRuntimeInitialized() {
+        try {
+          this.FS.mkdir('/saves');
+        } catch {}
+        try {
+          this.FS.mount(this.IDBFS, {}, '/saves');
+        } catch {}
+        this.FS.writeFile('/bt3.wasm.dat', new Uint8Array(datBuf));
+        this.FS.writeFile('/bt3.wasm.mem', new Uint8Array(memBuf));
+        mkdirp(this.FS, '/gamedata/game-text');
+        for (const item of preloadedFiles) {
+          if (!item.buf) continue;
+          const dir = item.memPath.slice(0, item.memPath.lastIndexOf('/'));
+          mkdirp(this.FS, dir);
+          this.FS.writeFile(item.memPath, new Uint8Array(item.buf));
+        }
         runtime.#wireCallbacks(this, () => {
           runtime._ready = true;
           resolveReady();
@@ -162,6 +200,14 @@ export class BT3Runtime extends EventTarget {
     });
 
     this.module = mod;
+    await new Promise((resolve) => {
+      mod.FS.syncfs(true, (err) => {
+        if (err) {
+          runtime.#emit('bt3:log', { level: 'warn', text: `IDBFS syncfs init warning: ${err}` });
+        }
+        resolve();
+      });
+    });
     // Garanzia nel caso onRuntimeInitialized sia già scattato prima dell'assegnazione
     if (!this.vfsPtr) {
       this.#wireCallbacks(mod, () => {
@@ -308,6 +354,9 @@ export class BT3Runtime extends EventTarget {
     const poll = () => {
       if (this.module && this._started) {
         this.#pollGamepads();
+        if (this.frameBoxPtr) {
+          this.#presentLatestFrame();
+        }
       }
       this._padRaf = requestAnimationFrame(poll);
     };
@@ -324,6 +373,20 @@ export class BT3Runtime extends EventTarget {
   dispose() {
     this.stopGamepadPolling();
     this.netBridge.closeRelay();
+    if (this._presentGl) {
+      const gl = this._presentGl;
+      if (this._presentTex) gl.deleteTexture(this._presentTex);
+      if (this._presentProg) gl.deleteProgram(this._presentProg);
+      if (this._presentVao) gl.deleteVertexArray(this._presentVao);
+      this._presentGl = null;
+      this._presentTex = null;
+      this._presentProg = null;
+      this._presentVao = null;
+    }
+    this._present2d = null;
+    this._presentBuf = null;
+    this._presentImgData = null;
+    this._lastFrameSeq = 0;
   }
 
   async #ensureBootReady() {
@@ -338,9 +401,16 @@ export class BT3Runtime extends EventTarget {
 
   #wireCallbacks(mod, onReadySignal) {
     this.module = mod;
+    if (this.canvas) {
+      if (!this.canvas.id) {
+        this.canvas.id = 'bt3-canvas';
+      }
+      mod.ccall('WebBT3_SetCanvasId', null, ['string'], ['#' + this.canvas.id]);
+    }
     this.vfsPtr = mod._WebBT3_GetVfsChannelPtr();
     this.httpPtr = mod._WebBT3_GetHttpChannelPtr();
     this.relayPtr = mod._WebBT3_GetRelayChannelPtr();
+    this.frameBoxPtr = mod._WebBT3_GetFrameMailboxPtr();
 
     mod.__bt3OnVfsRequest = (ptr) => {
       this.#handleVfsRequest(mod, ptr);
@@ -358,13 +428,28 @@ export class BT3Runtime extends EventTarget {
       this.netBridge.closeRelay();
     };
     mod.__bt3SyncSaves = () => {
-      try {
-        mod.FS.syncfs(false, (err) => {
-          if (err) {
-            this.#emit('bt3:log', { level: 'warn', text: `IDBFS save flush error: ${err}` });
-          }
-        });
-      } catch {}
+      if (this._syncingSaves) {
+        this._syncSavesAgain = true;
+        return;
+      }
+      const flush = () => {
+        this._syncingSaves = true;
+        this._syncSavesAgain = false;
+        try {
+          mod.FS.syncfs(false, (err) => {
+            this._syncingSaves = false;
+            if (err) {
+              this.#emit('bt3:log', { level: 'warn', text: `IDBFS save flush error: ${err}` });
+            }
+            if (this._syncSavesAgain) {
+              flush();
+            }
+          });
+        } catch {
+          this._syncingSaves = false;
+        }
+      };
+      flush();
     };
     mod.__bt3OnReady = () => {
       onReadySignal();
@@ -390,6 +475,35 @@ export class BT3Runtime extends EventTarget {
     );
   }
 
+  async #fetchAppAsset(subpath) {
+    if (!subpath || subpath.includes('..') || !this._wasmDirUrl) return null;
+    if (this._appAssetCache.has(subpath)) {
+      return this._appAssetCache.get(subpath);
+    }
+    if (this._appAssetInflight.has(subpath)) {
+      return this._appAssetInflight.get(subpath);
+    }
+    const p = (async () => {
+      try {
+        const res = await fetch(this._wasmDirUrl + subpath, { cache: 'default' });
+        if (!res.ok) {
+          this._appAssetCache.set(subpath, null);
+          return null;
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        this._appAssetCache.set(subpath, bytes);
+        return bytes;
+      } catch {
+        this._appAssetCache.set(subpath, null);
+        return null;
+      } finally {
+        this._appAssetInflight.delete(subpath);
+      }
+    })();
+    this._appAssetInflight.set(subpath, p);
+    return p;
+  }
+
   async #handleVfsRequest(mod, ptr) {
     const i32 = mod.HEAP32;
     const u32 = mod.HEAPU32;
@@ -400,6 +514,35 @@ export class BT3Runtime extends EventTarget {
     const rel = mod.UTF8ToString(ptr + 32, 512);
 
     try {
+      if (rel.startsWith('__app__/')) {
+        const subpath = rel.slice('__app__/'.length).replace(/^\/+/, '');
+        const buf = await this.#fetchAppAsset(subpath);
+        if (op === WEB_VFS_OP_STAT) {
+          i32[idx + 3] = buf ? 0 : -1;
+          i32[idx + 6] = buf ? buf.byteLength : 0;
+        } else if (op === WEB_VFS_OP_READ) {
+          if (!buf) {
+            i32[idx + 3] = -1;
+            i32[idx + 6] = 0;
+          } else {
+            const off = offset >>> 0;
+            const clamped = Math.min(reqLen >>> 0, WEB_VFS_DATA_CAP);
+            const end = Math.min(buf.byteLength, off + clamped);
+            const slice = off < end ? buf.subarray(off, end) : new Uint8Array(0);
+            if (slice.byteLength > 0) {
+              mod.HEAPU8.set(slice, ptr + 544);
+            }
+            i32[idx + 3] = 0;
+            i32[idx + 6] = slice.byteLength;
+          }
+        } else {
+          i32[idx + 3] = -1;
+          i32[idx + 6] = 0;
+        }
+        Atomics.store(i32, idx, 2);
+        Atomics.notify(i32, idx, 1);
+        return;
+      }
       if (!this.streamer.manifest && this.cdnBaseUrl) {
         await this.streamer.init();
       }
@@ -564,14 +707,147 @@ export class BT3Runtime extends EventTarget {
       const bit = keyMap[e.code];
       if (bit) {
         this._keyMask |= bit;
+        if (this.module && this._started) {
+          this.#pollGamepads();
+        }
       }
     });
     window.addEventListener('keyup', (e) => {
       const bit = keyMap[e.code];
       if (bit) {
         this._keyMask &= ~bit;
+        if (this.module && this._started) {
+          this.#pollGamepads();
+        }
       }
     });
+  }
+
+  #initPresenter() {
+    if (!this.canvas) return;
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: false,
+      depth: false,
+      stencil: false,
+      antialias: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+    });
+    if (gl) {
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+      const vs = compile(
+        gl.VERTEX_SHADER,
+        '#version 300 es\nout vec2 vUv;\nvoid main() {\n  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n  vUv = p * 0.5 + 0.5;\n  gl_Position = vec4(p, 0.0, 1.0);\n}\n'
+      );
+      const fs = compile(
+        gl.FRAGMENT_SHADER,
+        '#version 300 es\nprecision mediump float;\nin vec2 vUv;\nuniform sampler2D uTex;\nout vec4 o;\nvoid main() {\n  o = texture(uTex, vUv);\n}\n'
+      );
+      if (vs && fs) {
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          const vao = gl.createVertexArray();
+          const tex = gl.createTexture();
+          gl.bindVertexArray(vao);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          gl.useProgram(prog);
+          gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+          this._presentGl = gl;
+          this._presentProg = prog;
+          this._presentVao = vao;
+          this._presentTex = tex;
+          return;
+        }
+        gl.deleteProgram(prog);
+      } else {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+      }
+    }
+    this._present2d = this.canvas.getContext('2d');
+  }
+
+  #presentLatestFrame() {
+    if (!this.module || !this.frameBoxPtr || !this.canvas) return;
+    const base = this.frameBoxPtr >> 2;
+    const i32 = this.module.HEAP32;
+    const u32 = this.module.HEAPU32;
+    const u8 = this.module.HEAPU8;
+
+    const seq1 = Atomics.load(i32, base + 0);
+    if (seq1 === 0 || seq1 === this._lastFrameSeq) return;
+    const slot = Atomics.load(i32, base + 1) & 1;
+    const w = Atomics.load(i32, base + 2) | 0;
+    const h = Atomics.load(i32, base + 3) | 0;
+    const ptr = u32[base + 4 + slot];
+    const cap = u32[base + 6];
+    const byteLen = w * h * 4;
+    if (w <= 0 || h <= 0 || ptr === 0 || byteLen <= 0 || byteLen > cap) return;
+
+    if (!this._presentBuf || this._presentBuf.byteLength !== byteLen) {
+      this._presentBuf = new Uint8Array(byteLen);
+    }
+    this._presentBuf.set(u8.subarray(ptr, ptr + byteLen));
+
+    const seq2 = Atomics.load(i32, base + 0);
+    if (((seq2 - seq1) >>> 0) >= 2) return;
+    this._lastFrameSeq = seq1;
+
+    if (this._presentGl) {
+      const gl = this._presentGl;
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, this._presentTex);
+      if (this._presentTexW !== w || this._presentTexH !== h) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, this._presentBuf);
+        this._presentTexW = w;
+        this._presentTexH = h;
+      } else {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this._presentBuf);
+      }
+      gl.viewport(0, 0, w, h);
+      gl.useProgram(this._presentProg);
+      gl.bindVertexArray(this._presentVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } else if (this._present2d) {
+      const ctx2d = this._present2d;
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      if (!this._presentImgData || this._presentImgData.width !== w || this._presentImgData.height !== h) {
+        this._presentImgData = ctx2d.createImageData(w, h);
+      }
+      const dst = this._presentImgData.data;
+      const src = this._presentBuf;
+      const rowBytes = w * 4;
+      for (let y = 0; y < h; y++) {
+        dst.set(src.subarray((h - 1 - y) * rowBytes, (h - y) * rowBytes), y * rowBytes);
+      }
+      ctx2d.putImageData(this._presentImgData, 0, 0);
+    }
   }
 
   #pollGamepads() {
@@ -644,4 +920,26 @@ async function fetchBuffer(url) {
     throw new Error(`Fetch fallito (${res.status}) per ${url}`);
   }
   return res.arrayBuffer();
+}
+
+async function fetchOptionalBuffer(url) {
+  try {
+    const res = await fetch(url, { cache: 'default' });
+    if (!res.ok) return null;
+    return await res.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+function mkdirp(FS, dir) {
+  if (!dir || dir === '/') return;
+  const parts = dir.split('/').filter(Boolean);
+  let cur = '';
+  for (const part of parts) {
+    cur += '/' + part;
+    try {
+      FS.mkdir(cur);
+    } catch {}
+  }
 }

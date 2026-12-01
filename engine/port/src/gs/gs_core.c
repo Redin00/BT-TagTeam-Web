@@ -1167,9 +1167,15 @@ static void screenshot(void) {
         }
         if (at >= 0 && (int)sFrame == at) {
             extern void ScrXfade_RequestCapture(void);
+#ifdef __EMSCRIPTEN__
+            extern void ScrXfade_Start(int request, float seconds);
+            ScrXfade_RequestCapture();
+            ScrXfade_Start(1, 1.0f);
+#else
             extern void ScrXfade_Start(int request, uint32_t seconds); /* (the game's float, as its 32 bits) */
             ScrXfade_RequestCapture();
             ScrXfade_Start(1, 0x3F800000u);
+#endif
         }
     }
     if (every > 0 && best != NULL && !sGpu && sFrame % (unsigned)every == 0 &&

@@ -12,6 +12,9 @@
 #include <string.h>
 #include <unistd.h>
 #include "../../../include/port_storm.h"
+#ifdef __EMSCRIPTEN__
+#include "web_vfs.h"
+#endif
 
 extern SDL_AudioDeviceID Port_AudioDevice(void); /* snd_adx.c */
 extern int gPortSePercent;                       /* snd_adx.c: the effects volume, percent */
@@ -57,7 +60,29 @@ static int load_wav(const char *name, SDL_AudioSpec *spec, Uint8 **buf, Uint32 *
         }
     }
     snprintf(path, sizeof(path), "port/tbo/ui/%s", name);
-    return SDL_LoadWAV(path, spec, buf, len);
+    if (SDL_LoadWAV(path, spec, buf, len)) {
+        return 1;
+    }
+#ifdef __EMSCRIPTEN__
+    if (WebVfs_IsEnabled()) {
+        char vrel[256];
+        size_t vsz = 0;
+        uint8_t *vbuf;
+        snprintf(vrel, sizeof(vrel), "__app__/tbo/ui/%s", name);
+        vbuf = WebVfs_ReadFileAlloc(vrel, &vsz);
+        if (vbuf != NULL && vsz > 0) {
+            SDL_IOStream *io = SDL_IOFromConstMem(vbuf, vsz);
+            bool ok = io != NULL && SDL_LoadWAV_IO(io, true, spec, buf, len);
+            free(vbuf);
+            if (ok) {
+                return 1;
+            }
+        } else {
+            free(vbuf);
+        }
+    }
+#endif
+    return 0;
 }
 
 static int SDLCALL load_all(void *unused) {

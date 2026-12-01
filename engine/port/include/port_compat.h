@@ -46,5 +46,8 @@ typedef float f32;
 
 /* C library calls of the game that must not go to the host's versions (see port/src/plat_mem.c). */
 #define malloc Port_Malloc
+#ifdef __EMSCRIPTEN__
+extern int sprintf(char *, const char *, ...);
+#endif
 
 #endif

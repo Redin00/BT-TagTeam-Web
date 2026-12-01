@@ -60,7 +60,15 @@ extern u8 MainMenu_StartBallLoops[]; /* overlay load address */
 
 /* Program entry called by crt0: runs the game, which never returns. (The compiler adds the call to __main, the static
  * constructor runner, by itself.) */
+#ifdef __EMSCRIPTEN__
+extern void WebBT3_WaitUntilStarted(void);
+extern void Port_WebInitMemory(void);
+#endif
 s32 main(void) {
+#ifdef __EMSCRIPTEN__
+    WebBT3_WaitUntilStarted();
+    Port_WebInitMemory();
+#endif
     Game_Main();
     return 0;
 }

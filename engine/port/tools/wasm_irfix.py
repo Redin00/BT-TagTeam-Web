@@ -84,6 +84,422 @@ def fix(text):
     return result, rewrites
 
 
+SCALAR_TYPES = {"void", "i1", "i8", "i16", "i32", "i64", "float", "double", "ptr"}
+INT_BITS = {"i1": 1, "i8": 8, "i16": 16, "i32": 32, "i64": 64}
+
+
+def _split_top_level(s):
+    parts = []
+    cur = []
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            cur.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            cur.append(ch)
+        elif ch in "([{<":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}>":
+            if depth > 0:
+                depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _tokenize_attrs(s):
+    """Splits whitespace tokens while keeping (...) / "..." intact."""
+    toks = []
+    cur = []
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            cur.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            cur.append(ch)
+        elif ch in "([{":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}":
+            if depth > 0:
+                depth -= 1
+            cur.append(ch)
+        elif ch.isspace() and depth == 0:
+            if cur:
+                toks.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        toks.append("".join(cur))
+    return toks
+
+
+def _find_matching_paren(s, open_idx):
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(open_idx, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _parse_sig_header(line, kind):
+    """Parses a `define` or `declare` line returning (name, ret_type, param_types, is_vararg, prefix, rest) or None."""
+    if not line.startswith(kind + " "):
+        return None
+    at_m = re.search(r"@([A-Za-z_.$][\w.$]*)\(", line)
+    if not at_m:
+        return None
+    name = at_m.group(1)
+    if name.startswith("llvm."):
+        return None
+    head = line[len(kind) + 1 : at_m.start()].strip()
+    head_toks = _tokenize_attrs(head)
+    if not head_toks:
+        return None
+    if kind == "define" and any(t in ("internal", "private", "available_externally") for t in head_toks):
+        return None
+    ret_type = head_toks[-1]
+    if ret_type not in SCALAR_TYPES:
+        return None
+    open_p = at_m.end() - 1
+    close_p = _find_matching_paren(line, open_p)
+    if close_p < 0:
+        return None
+    params_raw = line[open_p + 1 : close_p].strip()
+    param_types = []
+    is_vararg = False
+    if params_raw:
+        for p in _split_top_level(params_raw):
+            if p == "...":
+                is_vararg = True
+            else:
+                ptoks = _tokenize_attrs(p)
+                if not ptoks or ptoks[0] not in SCALAR_TYPES or ptoks[0] == "void":
+                    return None
+                param_types.append(ptoks[0])
+    return name, ret_type, tuple(param_types), is_vararg, line[: at_m.end() - 1], line[close_p + 1 :]
+
+
+def collect_defs(ll_paths):
+    """Collects externally visible scalar/ptr function definitions across all `.ll` files."""
+    defs = {}
+    ambiguous = set()
+    for path in ll_paths:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                if not raw.startswith("define "):
+                    continue
+                parsed = _parse_sig_header(raw.rstrip("\n"), "define")
+                if not parsed:
+                    continue
+                name, ret_t, param_t, is_vararg, _, _ = parsed
+                sig = (ret_t, param_t, is_vararg)
+                if name in defs and defs[name] != sig:
+                    ambiguous.add(name)
+                else:
+                    defs[name] = sig
+    for name in ambiguous:
+        defs.pop(name, None)
+    return defs
+
+
+_PARAM_VALUE_ATTRS = {
+    "noundef", "signext", "zeroext", "inreg", "noalias", "nocapture", "nofree",
+    "readonly", "writeonly", "readnone", "nonnull", "returned", "immarg",
+    "writable", "dead_on_unwind", "dead_on_return", "byval", "sret", "nest",
+    "swiftself", "swifterror", "inalloca", "preallocated",
+}
+
+
+def _extract_call_arg(arg_str):
+    """Splits `<type> [attrs...] <value>` into (type, value_expr) or None."""
+    toks = _tokenize_attrs(arg_str)
+    if len(toks) < 2 or toks[0] not in SCALAR_TYPES or toks[0] == "void":
+        return None
+    arg_t = toks[0]
+    i = 1
+    while i < len(toks) - 1:
+        t = toks[i]
+        base = t.split("(", 1)[0]
+        if base in _PARAM_VALUE_ATTRS or base in ("align", "dereferenceable", "dereferenceable_or_null", "captures", "initializes", "range", "nofpclass"):
+            if t == "align" and i + 1 < len(toks) - 1 and toks[i + 1].isdigit():
+                i += 2
+            else:
+                i += 1
+        else:
+            break
+    val_expr = " ".join(toks[i:])
+    return arg_t, val_expr
+
+
+def _zero_literal(t):
+    if t == "ptr":
+        return "null"
+    if t in ("float", "double"):
+        return "0.0"
+    return "0"
+
+
+def _zero_assign_inst(lhs, t):
+    if t == "ptr":
+        return f"{lhs} = getelementptr i8, ptr null, i32 0"
+    if t in ("float", "double"):
+        return f"{lhs} = fadd {t} 0.0, 0.0"
+    return f"{lhs} = add {t} 0, 0"
+
+
+def _emit_cast(indent, val, src_t, dst_t, next_tmp, dst_lhs=None):
+    """Emits LLVM IR scalar conversion instructions from src_t to dst_t."""
+    lines = []
+    if src_t == dst_t:
+        if dst_lhs is not None:
+            if dst_t == "ptr":
+                lines.append(f"{indent}{dst_lhs} = getelementptr i8, ptr {val}, i32 0")
+            elif dst_t in ("float", "double"):
+                lines.append(f"{indent}{dst_lhs} = fadd {dst_t} {val}, 0.0")
+            else:
+                lines.append(f"{indent}{dst_lhs} = add {dst_t} {val}, 0")
+            return lines, dst_lhs
+        return lines, val
+
+    cur_v, cur_t = val, src_t
+
+    def emit_step(expr_t, new_t, inst_text):
+        nonlocal cur_v, cur_t
+        out_name = dst_lhs if (dst_lhs is not None and new_t == dst_t) else next_tmp()
+        lines.append(f"{indent}{out_name} = {inst_text}")
+        cur_v, cur_t = out_name, expr_t
+
+    # Handle pointer conversions via i32 (wasm32 native pointer width)
+    if cur_t == "ptr" and dst_t != "ptr":
+        emit_step("i32", "i32" if dst_t in INT_BITS else "i32", f"ptrtoint ptr {cur_v} to i32")
+    if cur_t == "double" and (dst_t == "ptr" or (dst_t in INT_BITS and INT_BITS[dst_t] < 64)):
+        emit_step("i64", "i64", f"bitcast double {cur_v} to i64")
+    elif cur_t == "float" and dst_t != "double":
+        emit_step("i32", "i32" if dst_t in ("i32", "i64") else "i32", f"bitcast float {cur_v} to i32")
+    elif cur_t == "double" and dst_t == "i64":
+        emit_step("i64", "i64", f"bitcast double {cur_v} to i64")
+
+    if cur_t == "float" and dst_t == "double":
+        emit_step("double", "double", f"fpext float {cur_v} to double")
+    elif cur_t == "double" and dst_t == "float":
+        emit_step("float", "float", f"fptrunc double {cur_v} to float")
+    elif cur_t in INT_BITS and dst_t == "float":
+        if cur_t != "i32":
+            op = "zext" if cur_t == "i1" else ("sext" if INT_BITS[cur_t] < 32 else "trunc")
+            emit_step("i32", "i32", f"{op} {cur_t} {cur_v} to i32")
+        emit_step("float", "float", f"bitcast i32 {cur_v} to float")
+    elif cur_t in INT_BITS and dst_t == "double":
+        if cur_t != "i64":
+            op = "zext" if cur_t == "i1" else "sext"
+            emit_step("i64", "i64", f"{op} {cur_t} {cur_v} to i64")
+        emit_step("double", "double", f"bitcast i64 {cur_v} to double")
+    elif cur_t in INT_BITS and dst_t == "ptr":
+        if cur_t != "i32":
+            op = "zext" if cur_t == "i1" else ("sext" if INT_BITS[cur_t] < 32 else "trunc")
+            emit_step("i32", "i32", f"{op} {cur_t} {cur_v} to i32")
+        emit_step("ptr", "ptr", f"inttoptr i32 {cur_v} to ptr")
+    elif cur_t in INT_BITS and dst_t in INT_BITS and cur_t != dst_t:
+        op = "zext" if cur_t == "i1" else ("sext" if INT_BITS[cur_t] < INT_BITS[dst_t] else "trunc")
+        emit_step(dst_t, dst_t, f"{op} {cur_t} {cur_v} to {dst_t}")
+
+    if cur_t != dst_t or (dst_lhs is not None and cur_v != dst_lhs):
+        raise ValueError(f"Unsupported scalar cast {src_t} -> {dst_t} (stopped at {cur_t})")
+    return lines, cur_v
+
+
+_CALL_LINE_RE = re.compile(
+    r'^(\s*)(?:(%[\w.$"-]+)\s*=\s*)?(?:(?:tail|musttail|notail)\s+)?call\s+(.+?)@([A-Za-z_.$][\w.$]*)\('
+)
+
+
+def harmonize_ll(text, defs):
+    """Rewrites mismatched `declare` and direct `call` instructions to match `defs`."""
+    lines = text.split("\n")
+    decl_targets = {}  # name -> (def_ret, def_params, def_vararg)
+    decl_rewrites = 0
+
+    for idx, line in enumerate(lines):
+        if not line.startswith("declare "):
+            continue
+        parsed = _parse_sig_header(line, "declare")
+        if not parsed:
+            continue
+        name, d_ret, d_params, d_vararg, _, rest = parsed
+        if name not in defs:
+            continue
+        def_ret, def_params, def_vararg = defs[name]
+        if (d_ret, d_params, d_vararg) != (def_ret, def_params, def_vararg):
+            decl_targets[name] = (def_ret, def_params, def_vararg)
+            p_list = list(def_params) + (["..."] if def_vararg else [])
+            clean_rest = re.sub(r"\s*#\d+\b", "", rest)
+            lines[idx] = f"declare {def_ret} @{name}({', '.join(p_list)}){clean_rest}"
+            decl_rewrites += 1
+
+    if not decl_targets:
+        return text, 0, 0
+
+    tmp_id = 0
+
+    def next_tmp():
+        nonlocal tmp_id
+        tmp_id += 1
+        return f"%__bt3sig_{tmp_id}"
+
+    call_rewrites = 0
+    out = []
+    for line in lines:
+        m = _CALL_LINE_RE.match(line)
+        if not m:
+            out.append(line)
+            continue
+        name = m.group(4)
+        if name not in decl_targets:
+            out.append(line)
+            continue
+
+        indent, lhs, mid, _ = m.group(1), m.group(2), m.group(3).strip(), name
+        open_p = m.end() - 1
+        close_p = _find_matching_paren(line, open_p)
+        if close_p < 0:
+            out.append(line)
+            continue
+
+        # mid contains return attrs, return type, and optional explicit fn signature `(...)`
+        mid_no_fn = mid
+        fn_paren = mid.rfind(")")
+        if fn_paren != -1 and mid.rstrip().endswith(")"):
+            # Strip trailing explicit function-type `(p1, p2, ...)`
+            depth = 0
+            start_fn = -1
+            for k in range(fn_paren, -1, -1):
+                if mid[k] == ")":
+                    depth += 1
+                elif mid[k] == "(":
+                    depth -= 1
+                    if depth == 0:
+                        start_fn = k
+                        break
+            if start_fn != -1:
+                mid_no_fn = mid[:start_fn].strip()
+        mid_toks = _tokenize_attrs(mid_no_fn)
+        if not mid_toks or mid_toks[-1] not in SCALAR_TYPES:
+            out.append(line)
+            continue
+        call_ret = mid_toks[-1]
+
+        args_raw = line[open_p + 1 : close_p].strip()
+        parsed_args = []
+        ok_args = True
+        if args_raw:
+            for a in _split_top_level(args_raw):
+                pa = _extract_call_arg(a)
+                if pa is None:
+                    ok_args = False
+                    break
+                parsed_args.append(pa)
+        if not ok_args:
+            out.append(line)
+            continue
+
+        def_ret, def_params, def_vararg = decl_targets[name]
+        trailing = line[close_p + 1 :]
+        # Drop call-site attribute groups (#N) or keep debug metadata (, !dbg !N) cleanly:
+        # Keep only trailing `, !...` metadata because `#N` attrs may conflict with modified signatures.
+        dbg_idx = trailing.find(", !")
+        tail_meta = trailing[dbg_idx:] if dbg_idx != -1 else ""
+
+        pre_lines = []
+        new_args = []
+        for idx_p, want_t in enumerate(def_params):
+            if idx_p < len(parsed_args):
+                have_t, val_expr = parsed_args[idx_p]
+                if have_t != want_t:
+                    c_lines, new_val = _emit_cast(indent, val_expr, have_t, want_t, next_tmp)
+                    pre_lines.extend(c_lines)
+                    new_args.append(f"{want_t} {new_val}")
+                else:
+                    new_args.append(f"{want_t} {val_expr}")
+            else:
+                new_args.append(f"{want_t} {_zero_literal(want_t)}")
+
+        if def_vararg and len(parsed_args) > len(def_params):
+            for have_t, val_expr in parsed_args[len(def_params) :]:
+                new_args.append(f"{have_t} {val_expr}")
+
+        fn_sig_prefix = ""
+        if def_vararg:
+            var_plist = list(def_params) + ["..."]
+            fn_sig_prefix = f" ({', '.join(var_plist)})"
+
+        arg_str = ", ".join(new_args)
+        out.extend(pre_lines)
+        if lhs is None:
+            if def_ret == "void":
+                out.append(f"{indent}call void @{name}({arg_str}){tail_meta}")
+            else:
+                out.append(f"{indent}{next_tmp()} = call {def_ret}{fn_sig_prefix} @{name}({arg_str}){tail_meta}")
+        elif def_ret == "void":
+            out.append(f"{indent}call void @{name}({arg_str}){tail_meta}")
+            out.append(f"{indent}{_zero_assign_inst(lhs, call_ret)}")
+        elif def_ret == call_ret:
+            out.append(f"{indent}{lhs} = call {def_ret}{fn_sig_prefix} @{name}({arg_str}){tail_meta}")
+        else:
+            ret_tmp = next_tmp()
+            out.append(f"{indent}{ret_tmp} = call {def_ret}{fn_sig_prefix} @{name}({arg_str}){tail_meta}")
+            c_lines, _ = _emit_cast(indent, ret_tmp, def_ret, call_ret, next_tmp, dst_lhs=lhs)
+            out.extend(c_lines)
+        call_rewrites += 1
+
+    return "\n".join(out), decl_rewrites, call_rewrites
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit(f"Usage: {sys.argv[0]} <input.ll> <output.ll>")

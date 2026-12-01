@@ -75,8 +75,7 @@ flowchart TB
   - Sostituisce le chiamate JNI `RelaySocket.kt` e i socket UDP grezzi di `tag_link.c` con ring buffer lock-free su `SharedArrayBuffer`.
   - Connessione ibrida: stabilisce canali **WebRTC `RTCDataChannel`** P2P (`bt3-stream` ordinato + `bt3-dgram` non ordinato) scambiando SDP/ICE tramite pacchetti di controllo `[0xFE, targetId, ...json]` sul WebSocket, con **fallback trasparente sul WebSocket Relay** (`/v1/ws`) in caso di NAT simmetrici o blocco UDP.
 - **Signaling & Relay (`server/tagnet-worker/`):**
-  - `worker.js` + `schema.sql` + `wrangler.toml`: pronti per Cloudflare Workers + D1 + Durable Object `TagRelay`.
-  - `local-server.mjs`: server Node.js autonomo con identico protocollo `/v1/*` + `/v1/ws` per test locali immediati.
+  - `local-server.mjs`: server Node.js autonomo (`/v1/*` + `/v1/ws`) che gestisce stanze, signaling WebRTC e relay WebSocket direttamente sulla macchina ospitante.
 
 ---
 

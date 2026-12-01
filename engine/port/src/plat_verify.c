@@ -288,9 +288,8 @@ void Port_VerifyStart(void) {
         fflush(stderr);
         exit(0);
     }
-#ifdef __ANDROID__
-    /* Android: the app checks the disc image when it installs the game (the same checksums as the PC setup), and the
-       archives are kept whole (layout "afs"), not as the loose files this compares: only on request. */
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+    /* Android/Web: the archives are kept whole in AFS / streamed via CDN, not loose host files: only verify on request. */
     if (v == NULL || atoi(v) == 0) {
         return;
     }

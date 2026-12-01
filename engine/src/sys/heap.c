@@ -71,7 +71,9 @@ HeapBlock *Heap_NextBlock(HeapBlock *block) {
 
 void Heap_Create(void) {
 #ifdef __EMSCRIPTEN__
-    s32 size = 0x1EFB000 - 0x3BE71C;
+    /* wasm32 uses PORT_LOW_REGION == 1 so >= 64 KB blocks route through sLowArena;
+       match plat_mem.c sWebHeapSize (64 MB) with 1 MB headroom. */
+    s32 size = 0x03F00000;
 #elif defined(PORT) && !defined(__ANDROID__)
     /* PC: more than the PlayStation 2 has (port/src/plat_mem.c maps it): room for several models in the menus'
        viewer and for larger models */

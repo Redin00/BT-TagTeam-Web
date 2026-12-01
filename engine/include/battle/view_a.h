@@ -175,10 +175,9 @@ void IconWin_SetIcon(s32 icon);
 /* ---- ChrView (view_a_d.c) ---- */
 
 #define CHRVIEW_SLOT_COUNT 2
-#if defined(PORT) && defined(__ANDROID__)
-/* Android: the heap is the PS2's 32 MB (the program lies right above it): 9 MB buffers did not fit in it. The
-   character selects' viewer keeps the game's size (it grows a buffer for a larger file); the Mod Manager's and
-   Z Warriors' viewers take PORT_MODVIEW_MODEL_SIZE and do not read a file larger than their buffer. */
+#if defined(PORT) && (defined(__ANDROID__) || defined(__EMSCRIPTEN__))
+/* Android / WebAssembly: the heap / low arena keeps the PS2's model buffer size (the viewer grows a buffer for a
+   larger file); Mod Manager / Z Warriors keep the smaller cap. */
 #define CHRVIEW_MODEL_SIZE 0xCE000
 #define PORT_MODVIEW_MODEL_SIZE 0x1A0000
 #elif defined(PORT)

@@ -11,6 +11,7 @@ Output:
     build/web/bt3.wasm.dat
 """
 import concurrent.futures
+import hashlib
 import os
 import pathlib
 import re
@@ -31,6 +32,7 @@ SDL3_DIR = TOOLCHAIN / "sdl3-wasm32"
 
 BUILD_TMP = ENGINE / "port/build/wasm"
 OBJ = BUILD_TMP / "obj"
+LL_DIR = BUILD_TMP / "ll"
 DATA_OBJ = BUILD_TMP / "obj_data"
 GEN = BUILD_TMP / "gen"
 
@@ -173,12 +175,12 @@ def generate_shaders_and_headers():
     (gen / "bars_png.h").write_text("/* generated from port/assets/bars by port/tools/wasm.py */\n" + bars)
 
 
-def compile_ee(cmd, src, o, apply_irfix=True):
+def emit_ee_ll(cmd, src, stem, apply_irfix=True):
     pre = [a for a in cmd if a != "-c"] + ["-E", str(src)]
     r = run(pre)
     if r.returncode:
-        return r
-    i = pathlib.Path(str(o)[:-2] + ".i")
+        return None, r.stderr
+    i = LL_DIR / f"{stem}.i"
     i.write_text(eeconst.transform(r.stdout))
 
     c2, skip = [], False
@@ -187,32 +189,37 @@ def compile_ee(cmd, src, o, apply_irfix=True):
             skip = False
         elif a == "-include":
             skip = True
-        else:
+        elif a != "-c":
             c2.append(a)
 
-    ll = pathlib.Path(str(o)[:-2] + ".ll")
+    ll = LL_DIR / f"{stem}.ll"
     r = run(c2 + ["-S", "-emit-llvm", "-x", "cpp-output", str(i), "-o", str(ll)])
     if r.returncode:
-        return r
+        return None, r.stderr
     if apply_irfix:
         text, _ = wasm_irfix.fix(ll.read_text())
         ll.write_text(text)
-    r = run([EMCC, "-c"] + COMMON_WASM_FLAGS + ["-w", str(ll), "-o", str(o)])
-    if r.returncode == 0 and not os.environ.get("BT3_KEEP"):
+    if not os.environ.get("BT3_KEEP"):
         i.unlink(missing_ok=True)
-        ll.unlink(missing_ok=True)
-    return r
+    return ll, r.stderr
+
+
+def emit_direct_ll(cmd, src, stem):
+    ll = LL_DIR / f"{stem}.ll"
+    c2 = [a for a in cmd if a != "-c"] + ["-S", "-emit-llvm", str(src), "-o", str(ll)]
+    r = run(c2)
+    return (ll if r.returncode == 0 else None), r.stderr
 
 
 def game_source(f):
-    o = OBJ / (str(f.relative_to(ENGINE / "src")).replace("/", "_")[:-2] + ".o")
+    stem = str(f.relative_to(ENGINE / "src")).replace("/", "_")[:-2]
     src, _, _ = portsrc.prepare(f)
-    r = compile_ee(GAME_FLAGS + [f"-I{f.parent}"], src, o, apply_irfix=True)
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+    ll, err = emit_ee_ll(GAME_FLAGS + [f"-I{f.parent}"], src, stem, apply_irfix=True)
+    return ("ll", stem) if ll else None, f.name, err
 
 
 def newlib_source(f):
-    o = OBJ / ("nl_" + f.stem + ".o")
+    stem = "nl_" + f.stem
     cmd = (
         [EMCC, "-std=gnu89", "-c"]
         + COMMON_WASM_FLAGS
@@ -226,12 +233,12 @@ def newlib_source(f):
             "-include", "newlib_shim.h",
         ]
     )
-    r = compile_ee(cmd, f, o, apply_irfix=False)
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+    ll, err = emit_ee_ll(cmd, f, stem, apply_irfix=False)
+    return ("ll", stem) if ll else None, f.name, err
 
 
 def port_source(f):
-    o = OBJ / ("pc_" + f.stem + ".o")
+    stem = "pc_" + f.stem
     names = (
         ["-include", "vu0_names.h", "-DREF_VU0_EXTERN_ARITH"]
         if f.parent.name == "port" and f.parent.parent.name == "src"
@@ -258,28 +265,29 @@ def port_source(f):
         cmd += ["-DSF_FAST_CALLS", "-include", "math.h", "-include", "stdlib.h", "-include", "port_libm.h"]
     cmd += names
     if not hard and not names:
-        r = compile_ee(cmd, f, o, apply_irfix=True)
+        ll, err = emit_ee_ll(cmd, f, stem, apply_irfix=True)
     else:
-        r = run(cmd + [str(f), "-o", str(o)])
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+        ll, err = emit_direct_ll(cmd, f, stem)
+    return ("ll", stem) if ll else None, f.name, err
 
 
 def gs_source(f):
-    o = OBJ / ("gs_" + f.stem + ".o")
+    stem = "gs_" + f.stem
     key = KEY_FLAGS if f.name == "net_sign.c" else ZW_KEY_FLAGS if f.name == "zw_net.c" else []
-    r = run(
+    cmd = (
         HARD_C_FLAGS
         + ["-std=gnu99", "-Wall", "-Wno-unused", "-Wno-misleading-indentation", "-w"]
         + key
-        + [str(f), "-o", str(o)]
     )
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+    ll, err = emit_direct_ll(cmd, f, stem)
+    return ("ll", stem) if ll else None, f.name, err
 
 
 def web_source(f):
-    o = OBJ / ("web_" + f.stem + ".o")
-    r = run(HARD_C_FLAGS + ["-std=gnu99", "-Wall", "-Wextra", "-Wno-unused-parameter", str(f), "-o", str(o)])
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+    stem = "web_" + f.stem
+    cmd = HARD_C_FLAGS + ["-std=gnu99", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+    ll, err = emit_direct_ll(cmd, f, stem)
+    return ("ll", stem) if ll else None, f.name, err
 
 
 def cxx_source(f):
@@ -293,6 +301,7 @@ def cxx_source(f):
             "-fno-rtti",
             "-w",
             "-DXXH_VECTOR=XXH_SCALAR",
+            "-DIMGUI_IMPL_OPENGL_ES3",
             f"-I{imgui}",
             f"-I{ENGINE / 'port/src/gs'}",
             f"-I{ENGINE / 'port/web'}",
@@ -303,11 +312,26 @@ def cxx_source(f):
             str(o),
         ]
     )
-    return (o if r.returncode == 0 else None), f.name, r.stderr
+    return (("obj", str(o)) if r.returncode == 0 else None), f.name, r.stderr
+
+
+def _compile_ll_to_obj(ll_path):
+    o = OBJ / (ll_path.stem + ".o")
+    sha_path = OBJ / (ll_path.stem + ".o.sha256")
+    digest = hashlib.sha256(ll_path.read_bytes()).hexdigest()
+    if o.exists() and sha_path.exists() and sha_path.read_text().strip() == digest:
+        return o, ll_path.name, ""
+    r = run([EMCC, "-c"] + COMMON_WASM_FLAGS + ["-w", str(ll_path), "-o", str(o)])
+    if r.returncode == 0:
+        sha_path.write_text(digest)
+        return o, ll_path.name, r.stderr
+    sha_path.unlink(missing_ok=True)
+    return None, ll_path.name, r.stderr
 
 
 def compile_sources():
     OBJ.mkdir(parents=True, exist_ok=True)
+    LL_DIR.mkdir(parents=True, exist_ok=True)
     DATA_OBJ.mkdir(parents=True, exist_ok=True)
     generate_shaders_and_headers()
 
@@ -339,17 +363,41 @@ def compile_sources():
 
     failed = []
     workers = int(os.environ.get("BT3_JOBS", os.cpu_count() or 4))
-    print(f"[wasm] Compiling {len(jobs)} source files with {workers} workers...", flush=True)
+    print(f"[wasm] Stage 1: emitting IR / C++ objects for {len(jobs)} files ({workers} workers)...", flush=True)
     with concurrent.futures.ThreadPoolExecutor(workers) as ex:
-        for o, name, err in ex.map(lambda j: j[0](j[1]), jobs):
-            if o is None:
+        for res, name, err in ex.map(lambda j: j[0](j[1]), jobs):
+            if res is None:
                 failed.append(name)
                 lines = [l for l in err.splitlines() if "error" in l.lower() or "Cannot select" in l]
                 print(
                     f"FAILED {name}: " + " | ".join((lines or err.strip().splitlines() or ["?"])[:5])[:800],
                     flush=True,
                 )
-    print(f"[wasm] Compiled {len(jobs) - len(failed)} / {len(jobs)} sources ({len(failed)} failed)", flush=True)
+    if failed:
+        print(f"[wasm] Stage 1 failed ({len(failed)} files)", flush=True)
+        return False
+
+    all_ll = sorted(LL_DIR.glob("*.ll"))
+    print(f"[wasm] Stage 2: harmonizing signatures across {len(all_ll)} LLVM IR modules...", flush=True)
+    defs = wasm_irfix.collect_defs(all_ll)
+    total_decls = 0
+    total_calls = 0
+    for ll in all_ll:
+        orig = ll.read_text()
+        fixed, d_cnt, c_cnt = wasm_irfix.harmonize_ll(orig, defs)
+        total_decls += d_cnt
+        total_calls += c_cnt
+        if fixed != orig:
+            ll.write_text(fixed)
+    print(f"[wasm] Harmonized {total_decls} declarations and {total_calls} direct calls ({len(defs)} exported defs)", flush=True)
+
+    print(f"[wasm] Stage 3: assembling {len(all_ll)} LLVM IR modules to objects...", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(workers) as ex:
+        for o, name, err in ex.map(_compile_ll_to_obj, all_ll):
+            if o is None:
+                failed.append(name)
+                print(f"FAILED IR->O {name}: {err[:800]}", flush=True)
+    print(f"[wasm] Compiled {len(all_ll) - len(failed)} / {len(all_ll)} IR modules ({len(failed)} failed)", flush=True)
     return len(failed) == 0
 
 
@@ -551,20 +599,21 @@ def link_command(objs, extra):
         + [
             str(SDL3_DIR / "lib/libSDL3.a"),
             "-lidbfs.js",
-            "-sPTHREAD_POOL_SIZE=8",
+            "-sPTHREAD_POOL_SIZE=16",
             "-sPROXY_TO_PTHREAD=1",
             "-sOFFSCREENCANVAS_SUPPORT=1",
             "-sUSE_WEBGL2=1",
             "-sFULL_ES3=1",
             "-sALLOW_MEMORY_GROWTH=0",
-            "-sINITIAL_MEMORY=335544320",
+            "-sINITIAL_MEMORY=1073741824",
+            "-sGLOBAL_BASE=4194304",
             "-sSTACK_SIZE=4194304",
             "-sMODULARIZE=1",
             "-sEXPORT_ES6=1",
             "-sEXPORT_NAME=createBT3Module",
             "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString,stringToUTF8,FS,IDBFS,HEAPU8,HEAP32,HEAPU32",
             "-sERROR_ON_UNDEFINED_SYMBOLS=1",
-            "-Wl,--wrap=main",
+            "-sEMULATE_FUNCTION_POINTER_CASTS=1",
             "-Wl,--wrap=Progress_Main",
             "-Wl,--error-limit=0",
             f"-Wl,-Map={WASM_MAP}",
@@ -697,6 +746,35 @@ def generate_mem_and_dat():
     print(f"[wasm] Data patch list: {len(table_placed)} tables, {sum(r[3] for r in records):,} bytes in {len(records)} runs -> {WASM_DAT.relative_to(ROOT)}")
 
 
+def sync_web_assets():
+    """Incrementally copies open-source port UI artwork, fonts, and translations to build/web."""
+    mappings = [
+        (ENGINE / "port/tbo/ui", WEB_OUT / "tbo/ui"),
+        (ENGINE / "port/third_party/fonts", WEB_OUT / "fonts"),
+        (ENGINE / "port/translations", WEB_OUT / "translations"),
+    ]
+    copied = 0
+    total = 0
+    for src_root, dst_root in mappings:
+        if not src_root.exists():
+            continue
+        for src in src_root.rglob("*"):
+            if not src.is_file():
+                continue
+            total += 1
+            rel = src.relative_to(src_root)
+            dst = dst_root / rel
+            if dst.exists():
+                sst = src.stat()
+                dst_st = dst.stat()
+                if sst.st_size == dst_st.st_size and int(sst.st_mtime) == int(dst_st.st_mtime):
+                    continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied += 1
+    print(f"[wasm] Web assets synced ({copied} updated, {total} total files)", flush=True)
+
+
 def link_wasm():
     WEB_OUT.mkdir(parents=True, exist_ok=True)
     objs = [str(o) for o in sorted(OBJ.glob("*.o")) + sorted(DATA_OBJ.glob("*.o"))]
@@ -732,7 +810,14 @@ def link_wasm():
         print(r.stderr[-3000:])
         return False
 
+    sig_mismatches = re.findall(r"function signature mismatch:\s*(\S+)", r.stderr)
+    print(f"[wasm] Signature mismatches reported by wasm-ld: {len(sig_mismatches)}", flush=True)
+    if sig_mismatches:
+        print("[wasm] Mismatched symbols:", ", ".join(sig_mismatches[:30]), flush=True)
+        return False
+
     generate_mem_and_dat()
+    sync_web_assets()
     print(f"[wasm] Build OK -> {WASM_BIN.relative_to(ROOT)} ({WASM_BIN.stat().st_size:,} bytes)", flush=True)
     return True
 

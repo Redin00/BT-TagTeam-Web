@@ -224,7 +224,7 @@ typedef struct BtlResSlot {
 #define BTL_RES_ID_KEEP (-99) /* BtlRes_SetFileId: leave the file as it is */
 
 /* Buffer sizes of a fixed slot. */
-#if defined(PORT) && !defined(__ANDROID__)
+#if defined(PORT) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 #define BTL_RES_MODEL_SIZE 0x900000 /* PC: room for a model file of 9 MB (a converted high-detail model) */
 #else
 #define BTL_RES_MODEL_SIZE 0xCE000

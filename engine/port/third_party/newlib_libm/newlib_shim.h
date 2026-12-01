@@ -23,4 +23,6 @@
 #define fabsf Port_fabsf
 #define scalbnf Port_scalbnf
 #define copysignf Port_copysignf
+float Port_scalbnf(float, int);
+float Port_copysignf(float, float);
 #endif

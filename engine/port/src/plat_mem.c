@@ -36,23 +36,23 @@
 #if defined(__ANDROID__)
 #define HEAP_END 0x02000000u /* the program is linked at 0x03000000: the PC's larger heap would run into it */
 #elif defined(__EMSCRIPTEN__)
-#define HEAP_END 0x04000000u /* 64 MB heap on wasm32 */
+#define HEAP_END 0x04000000u /* 64 MB heap on wasm32 (>= 64 KB blocks use sLowArena) */
 #else
 #define HEAP_END 0x0F000000u /* the PS2's 32 MB and 32 MB more (Heap_Create asks for both: the Mod Manager's 9 MB model buffers, src/sys/heap.c) */
 #endif
 
 static uint32_t sHeapNext = HEAP_FIRST, sHeapEnd = HEAP_END;
 #ifdef __EMSCRIPTEN__
-static uint8_t *sWebHeapBase = NULL;
+PORT_HOST static uint8_t *sWebHeapBase = NULL;
 static const uint32_t sWebHeapSize = 0x04000000u; /* 64 MB */
 uint8_t gPortHwRegs[0x10000] __attribute__((aligned(65536)));
 uint8_t gPortGsRegs[0x2000] __attribute__((aligned(65536)));
 uint8_t gPortScratchpad[0x4000] __attribute__((aligned(65536)));
 #endif
 
-/* The 64-bit builds (the game's pointers 4 bytes wide, ptr32.py) keep the port's blocks for the game in a region of
-   their own (Port_LowAlloc); the 32-bit build uses the C library's. */
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__APPLE__)
+/* The 64-bit builds (the game's pointers 4 bytes wide, ptr32.py) and wasm32 keep the port's blocks and large game
+   allocations in a region of their own (Port_LowAlloc). */
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
 #define PORT_LOW_REGION 1
 #else
 #define PORT_LOW_REGION 0
@@ -652,6 +652,8 @@ static void Port_LoadGameData(void) {
    port/tools/android.py) and this region sit in the free space below it: 0x05000000..0x0F000000. */
 #define LOW_ARENA_BASE 0x05000000u
 #define LOW_ARENA_SIZE 0x0A000000u
+#elif defined(__EMSCRIPTEN__)
+#define LOW_ARENA_SIZE 0x0C000000u /* 192 MB low arena for Port_LowAlloc / Port_GameBigAlloc */
 #else
 #define LOW_ARENA_BASE 0x13000000u
 #define LOW_ARENA_SIZE 0x0C000000u /* address space only: pages are taken as they are first used */
@@ -723,10 +725,7 @@ uint8_t *Port_WorldArena(size_t *size) {
             memset(arena, 0, WORLD_ARENA_SIZE);
         }
     }
-    *size = arena != NULL ? WORLD_ARENA_SIZE : 0;
-    return arena;
-#endif
-#if PORT_LOW_REGION
+#elif PORT_LOW_REGION
     if (arena == NULL) {
 #ifdef _WIN32
         arena = low_reserve(WORLD_ARENA_SIZE);
@@ -755,7 +754,11 @@ uint8_t *Port_WorldArena(size_t *size) {
 /* The viewer left the screen: its first `used` bytes go back to the system (they read as zeros if touched again).
    Kept, the pages the select's fighters had touched stayed in the game's memory through the whole fight. */
 void Port_WorldArenaRelease(uint8_t *arena, size_t used) {
-#if PORT_LOW_REGION && !defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    if (arena != NULL && used != 0) {
+        memset(arena, 0, used);
+    }
+#elif PORT_LOW_REGION && !defined(_WIN32)
     if (arena != NULL && used != 0) {
         size_t page = (size_t)sysconf(_SC_PAGESIZE);
 
@@ -782,7 +785,7 @@ int Port_StateExtra(void **p, size_t *n, int max) {
     return k;
 }
 uint8_t *Port_GameStackTop(void) {
-#if PORT_LOW_REGION
+#if PORT_LOW_REGION && !defined(__EMSCRIPTEN__)
     return sGameStackTop;
 #else
     return NULL;
@@ -808,17 +811,11 @@ int gPortScratchpadMapped; /* gs/state.c: the scratchpad is mapped at 0x70000000
 void Port_WebInitMemory(void) {
     gPortStage = "reserving the game's memory";
     map_heap();
+    low_region_take();
     gPortScratchpadMapped = 1;
     gPortStage = "reading the game's programs from CDN/VFS";
     Port_LoadGameData();
     gPortStage = "memory ready, before the program's main";
-}
-
-extern int __real_main(int argc, char **argv);
-int __wrap_main(int argc, char **argv) {
-    WebBT3_WaitUntilStarted();
-    Port_WebInitMemory();
-    return __real_main(argc, argv);
 }
 #else
 __attribute__((constructor)) static void Port_MapMemory(void) {
@@ -941,6 +938,14 @@ static void low_region_take(void) {
             exit(2);
         }
         sLowCommitted = sLowArena;
+#elif defined(__EMSCRIPTEN__)
+        sLowArena = (uint8_t *)aligned_alloc(65536, LOW_ARENA_SIZE);
+        if (sLowArena == NULL) {
+            fprintf(stderr, "bt3: failed to allocate %u MB WASM low arena\n", (unsigned)(LOW_ARENA_SIZE >> 20));
+            WebBT3_NotifyError("Failed to allocate 192 MB WASM low arena");
+            exit(2);
+        }
+        memset(sLowArena, 0, LOW_ARENA_SIZE);
 #elif defined(__APPLE__)
         sLowArena = map_at(LOW_ARENA_BASE, LOW_ARENA_SIZE); /* (pages are only taken as they are first used) */
         if (sLowArena == NULL) {

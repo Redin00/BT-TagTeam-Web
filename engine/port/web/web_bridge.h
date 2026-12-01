@@ -12,6 +12,7 @@ extern float gWebMasterVolume;
 extern float gWebBgmVolume;
 extern float gWebSfxVolume;
 
+uintptr_t WebBT3_GetFrameMailboxPtr(void);
 void WebBT3_NotifyReady(void);
 void WebBT3_NotifyError(const char *msg);
 void WebBT3_WaitUntilStarted(void);

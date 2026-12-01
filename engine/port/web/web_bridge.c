@@ -63,6 +63,37 @@ uintptr_t WebBT3_GetRelayChannelPtr(void) {
     return WebNet_GetRelayChannelAddr();
 }
 
+#define WEB_FRAME_SLOT_BYTES (1920u * 1080u * 4u)
+static uint32_t sFrameMailbox[8] __attribute__((aligned(64)));
+
+EMSCRIPTEN_KEEPALIVE
+uintptr_t WebBT3_GetFrameMailboxPtr(void) {
+    if (sFrameMailbox[4] == 0) {
+        void *p0 = calloc(1, WEB_FRAME_SLOT_BYTES);
+        void *p1 = calloc(1, WEB_FRAME_SLOT_BYTES);
+        if (p0 == NULL || p1 == NULL) {
+            free(p0);
+            free(p1);
+            return 0;
+        }
+        sFrameMailbox[0] = 0;
+        sFrameMailbox[1] = 0;
+        sFrameMailbox[2] = 0;
+        sFrameMailbox[3] = 0;
+        sFrameMailbox[4] = (uint32_t)(uintptr_t)p0;
+        sFrameMailbox[5] = (uint32_t)(uintptr_t)p1;
+        sFrameMailbox[6] = WEB_FRAME_SLOT_BYTES;
+    }
+    return (uintptr_t)sFrameMailbox;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void WebBT3_SetCanvasId(const char *selector) {
+    if (selector != NULL && selector[0] != '\0') {
+        SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, selector);
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE
 void WebBT3_Configure(const char *netServiceUrl, const char *playerName, int touchOverlay) {
     if (netServiceUrl != NULL && netServiceUrl[0] != '\0') {
@@ -202,14 +233,16 @@ void WebBT3_NotifyReady(void) {
 }
 
 void WebBT3_NotifyError(const char *msg) {
+    static char sAsyncError[256];
     if (msg == NULL) msg = "Unknown engine error";
     fprintf(stderr, "bt3: [web error] %s\n", msg);
+    snprintf(sAsyncError, sizeof(sAsyncError), "%s", msg);
 #ifdef __EMSCRIPTEN__
     MAIN_THREAD_ASYNC_EM_ASM({
         if (typeof Module !== 'undefined' && typeof Module.__bt3OnError === 'function') {
             Module.__bt3OnError(UTF8ToString($0));
         }
-    }, msg);
+    }, sAsyncError);
 #endif
 }
 
@@ -255,7 +288,7 @@ void WebBT3_TickTelemetry(unsigned frameCount) {
     }
     (void)fps;
 #ifdef __EMSCRIPTEN__
-    char json[512];
+    static char json[512];
     extern unsigned gPortVBlanks;
     snprintf(json, sizeof(json),
              "{\"fps\":%.1f,\"frames\":%u,\"vblanks\":%u,\"netActive\":%d,\"inMatch\":%d,"

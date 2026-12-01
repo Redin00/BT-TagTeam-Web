@@ -31,6 +31,9 @@
 #include "menu_labels.h"      /* European menu art and native language selector pictures */
 #include "mods.h"             /* the look script mods ask for (bt3.look) */
 #include <math.h>
+#ifdef __EMSCRIPTEN__
+#include "web_vfs.h"
+#endif
 
 /* Stage-name overlay: defined here (C) so both the renderer (gs_gpu.c) and the game's menu (menu_c_e.c) can
    reach them without C++ name mangling. Where they mean is in ui.h. */
@@ -823,6 +826,21 @@ static uint8_t *tbo_film_read(const char *name, size_t *len) {
         }
         fclose(fp);
     }
+#ifdef __EMSCRIPTEN__
+    if (bytes == NULL && WebVfs_IsEnabled()) {
+        char vrel[256];
+        size_t vsz = 0;
+        snprintf(vrel, sizeof(vrel), "__app__/tbo/ui/%s.mpg", name);
+        bytes = WebVfs_ReadFileAlloc(vrel, &vsz);
+        if (bytes != NULL && vsz > 0) {
+            *len = vsz;
+            fprintf(stderr, "bt3: artwork: %s (film, %zu bytes)\n", vrel, vsz);
+        } else {
+            free(bytes);
+            bytes = NULL;
+        }
+    }
+#endif
     return bytes;
 }
 
@@ -1090,6 +1108,22 @@ static GsTex tbo_texture(uint32_t id) {
             snprintf(path, sizeof(path), "port/tbo/ui/%s.png", kTboNames[id]);
             png = SDL_LoadPNG(path);
         }
+#ifdef __EMSCRIPTEN__
+        if (png == NULL && WebVfs_IsEnabled()) {
+            char vrel[256];
+            size_t vsz = 0;
+            uint8_t *vbuf;
+            snprintf(vrel, sizeof(vrel), "__app__/tbo/ui/%s.png", kTboNames[id]);
+            vbuf = WebVfs_ReadFileAlloc(vrel, &vsz);
+            if (vbuf != NULL && vsz > 0) {
+                SDL_IOStream *io = SDL_IOFromConstMem(vbuf, vsz);
+                if (io != NULL) {
+                    png = SDL_LoadPNG_IO(io, true);
+                }
+            }
+            free(vbuf);
+        }
+#endif
     }
     rgba = png != NULL ? SDL_ConvertSurface(png, SDL_PIXELFORMAT_RGBA32) : NULL;
     if (png != NULL) {
@@ -1286,7 +1320,12 @@ static void tex_decode(const TexDecode *d) {
     if (sDecWorkers < 0) {
         const char *e = getenv("BT3_TEX_THREADS");
         int n = e != NULL ? atoi(e) : SDL_GetNumLogicalCPUCores() - 2, i;
-        sDecWorkers = n < 0 ? 0 : n > 7 ? 7 : n;
+#ifdef __EMSCRIPTEN__
+        int maxW = 2;
+#else
+        int maxW = 7;
+#endif
+        sDecWorkers = n < 0 ? 0 : n > maxW ? maxW : n;
         for (i = 0; i < sDecWorkers; i++) {
             pthread_t t;
             if (pthread_create(&t, NULL, tex_decode_worker, NULL) != 0) {

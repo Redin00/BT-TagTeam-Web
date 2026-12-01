@@ -24,6 +24,11 @@ const MIME_TYPES = {
   '.dat': 'application/octet-stream',
   '.mem': 'application/octet-stream',
   '.map': 'text/plain; charset=utf-8',
+  '.png': 'image/png',
+  '.mpg': 'video/mpeg',
+  '.wav': 'audio/wav',
+  '.ttf': 'font/ttf',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
 };
 
 const ALLOWED_PREFIXES = ['/harness/', '/runtime/', '/build/web/'];
