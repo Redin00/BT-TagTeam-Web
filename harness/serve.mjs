@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Server statico locale Step 1 per servire l'harness di test e i moduli WASM
- * con header obbligatori COOP/COEP (richiesti da SharedArrayBuffer e pthreads WASM).
+ * Step 1 local static server serving the test harness and WASM modules
+ * with required COOP/COEP headers (needed for SharedArrayBuffer and WASM pthreads).
  *
- * Uso:
+ * Usage:
  *   node harness/serve.mjs [--port 8080]
  */
 import fs from 'node:fs';
@@ -106,6 +106,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
   const { port } = parseArgs(process.argv.slice(2));
   const server = createHarnessServer(ROOT);
   server.listen(port, '0.0.0.0', () => {
-    console.log(`[harness] COOP/COEP server attivo su http://localhost:${port}/harness/index.html`);
+    console.log(`[harness] COOP/COEP server listening on http://localhost:${port}/harness/index.html`);
   });
 }

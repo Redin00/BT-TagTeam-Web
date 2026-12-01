@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Indicizza una cartella `gamedata` legalmente estratta dall'utente (ISO BT3/BT4)
- * generando `manifest.json` (per HTTP Range streaming e verifica SHA-256) e `r2-cors.json`
- * per Cloudflare R2.
+ * Indexes a legally extracted `gamedata` folder (BT3/BT4 ISO),
+ * generating `manifest.json` (for HTTP Range streaming & SHA-256 checks) and `r2-cors.json`
+ * for Cloudflare R2.
  *
- * Uso:
+ * Usage:
  *   node tools/package-assets.mjs --input ./gamedata --output ./cdn-assets [--copy]
  */
 import crypto from 'node:crypto';
@@ -21,7 +21,7 @@ function parseArgs(argv) {
     else if (a === '--copy') args.copy = true;
   }
   if (!args.input || !args.output) {
-    console.error('Uso: node tools/package-assets.mjs --input <gamedata> --output <cdn-assets> [--copy] [--version <v>]');
+    console.error('Usage: node tools/package-assets.mjs --input <gamedata> --output <cdn-assets> [--copy] [--version <v>]');
     process.exit(1);
   }
   return args;
@@ -73,7 +73,7 @@ export function packageAssets({ input, output, copy = false, version = '' }) {
   const srcRoot = path.resolve(input);
   const dstRoot = path.resolve(output);
   if (!fs.existsSync(srcRoot)) {
-    throw new Error(`Directory sorgente inesistente: ${srcRoot}`);
+    throw new Error(`Source directory does not exist: ${srcRoot}`);
   }
   fs.mkdirSync(dstRoot, { recursive: true });
 
@@ -137,5 +137,5 @@ export function packageAssets({ input, output, copy = false, version = '' }) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = parseArgs(process.argv);
   const res = packageAssets(args);
-  console.log(`[package-assets] Scritto ${res.manifestPath} (${res.afsCount} archivi AFS, ${res.fileCount} file)`);
+  console.log(`[package-assets] Wrote ${res.manifestPath} (${res.afsCount} AFS archives, ${res.fileCount} files)`);
 }

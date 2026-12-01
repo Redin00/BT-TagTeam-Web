@@ -1,11 +1,11 @@
 /**
- * NetBridge — Ponte WebSocket + WebRTC DataChannel per il netcode di `tag_link.c`.
+ * NetBridge — WebSocket + WebRTC DataChannel bridge for `tag_link.c` netcode.
  *
- * - Gestisce POST JSON su `/v1/*` per creazione stanza, join con codice e polling.
- * - Apre il WebSocket `/v1/ws?code=&key=` verso il Durable Object / Node TagRelay.
- * - Negozia automaticamente connessioni P2P WebRTC (`RTCDataChannel`) usando pacchetti
- *   di controllo `0xFE` sullo stesso WebSocket, mantenendo fallback istantaneo via WS Relay
- *   quando un peer non è raggiungibile in P2P.
+ * - Handles JSON POSTs on `/v1/*` for room creation, code-based join, and polling.
+ * - Opens `/v1/ws?code=&key=` WebSocket to the TagNet Node.js relay.
+ * - Automatically negotiates P2P WebRTC (`RTCDataChannel`) using `0xFE` control
+ *   packets over the same WebSocket, with instant WS Relay fallback when a peer
+ *   cannot be reached via P2P.
  */
 
 const WEBRTC_SIGNAL_MAGIC = 0xFE;
@@ -69,7 +69,7 @@ export class NetBridge {
         clearTimeout(timer);
         this.connected = true;
         this.onStatus({ connected: true, transport: 'ws-relay', peers: this.getPeerSummary() });
-        // Il guest avvia la negoziazione WebRTC verso l'host (peerId 0)
+        // Guest initiates WebRTC negotiation toward host (peerId 0)
         if (!this.isHost && typeof RTCPeerConnection !== 'undefined') {
           this.#initiateWebRtc(0).catch(() => {});
         }
@@ -115,7 +115,7 @@ export class NetBridge {
   sendPacket(bytes) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
-    // Instrada su WebRTC DataChannel se il peer ha P2P aperto
+    // Route over WebRTC DataChannel if P2P is open for this peer
     if (this.isHost) {
       const peerId = bytes[0];
       const peer = this.peers.get(peerId);
@@ -135,7 +135,7 @@ export class NetBridge {
       }
     }
 
-    // Fallback garantito via WebSocket Relay
+    // Guaranteed fallback via WebSocket Relay
     this.ws.send(bytes);
   }
 

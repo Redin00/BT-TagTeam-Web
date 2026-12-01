@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Server CDN locale con pieno supporto RFC 7233 HTTP Range Requests (206 Partial Content),
- * header CORS + Cross-Origin-Resource-Policy: cross-origin per browser COEP/COOP, e modalità
- * `--synthetic` per testare lo streaming AFS + manifest senza ISO protette da copyright.
+ * Local CDN server with full RFC 7233 HTTP Range Request (206 Partial Content) support,
+ * CORS + Cross-Origin-Resource-Policy: cross-origin headers for COEP/COOP browsers, and
+ * `--synthetic` mode to test AFS + manifest streaming without copyrighted ISOs.
  *
- * Uso:
+ * Usage:
  *   node tools/dev-cdn-server.mjs --dir ./cdn-assets --port 8788
  *   node tools/dev-cdn-server.mjs --synthetic --port 8788
  */
@@ -14,7 +14,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 export function buildSyntheticCdnData() {
-  // Crea un archivio AFS sintetico valido con 3 voci di test (header + TOC + payload allineati a 2048 byte)
+  // Build a valid synthetic AFS archive with 3 test entries (header + TOC + 2048-byte aligned payload)
   const count = 3;
   const headerSize = 2048;
   const entry0 = Buffer.alloc(4096, 0xA5);

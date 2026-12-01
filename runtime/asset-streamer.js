@@ -1,17 +1,17 @@
 /**
- * AssetStreamer — Streaming progressivo on-demand via HTTP Range Requests (RFC 7233)
- * con cache a 3 livelli:
- *   1. RAM LRU (accesso O(1) ai blocchi recenti)
- *   2. IndexedDB ('BT3AssetCache') per persistenza zero-egress fra sessioni
- *   3. CDN HTTP Range (206 Partial Content) su archivi .AFS o file sciolti
+ * AssetStreamer — Progressive on-demand streaming via HTTP Range Requests (RFC 7233)
+ * with a 3-tier cache:
+ *   1. RAM LRU (O(1) access to recent blocks)
+ *   2. IndexedDB ('BT3AssetCache') for zero-egress persistence across sessions
+ *   3. CDN HTTP Range (206 Partial Content) over .AFS archives or loose files
  */
 export class AssetStreamer {
   /**
    * @param {object} opts
-   * @param {string} opts.cdnBaseUrl Base URL della CDN (es. Cloudflare R2 o dev-cdn-server)
+   * @param {string} opts.cdnBaseUrl CDN base URL (e.g. Cloudflare R2 or dev-cdn-server)
    * @param {string} [opts.cacheName='BT3AssetCache']
-   * @param {number} [opts.ramLimitBytes=67108864] Limite cache RAM LRU (default 64 MB)
-   * @param {number} [opts.chunkSizeBytes=262144] Dimensione blocco Range (default 256 KB)
+   * @param {number} [opts.ramLimitBytes=67108864] RAM LRU cache limit (default 64 MB)
+   * @param {number} [opts.chunkSizeBytes=262144] Range chunk size (default 256 KB)
    * @param {(info: object) => void} [opts.onProgress]
    */
   constructor(opts = {}) {
@@ -44,12 +44,12 @@ export class AssetStreamer {
     const manifestUrl = `${this.cdnBaseUrl}/manifest.json`;
     const res = await fetch(manifestUrl, { mode: 'cors', cache: 'no-cache' });
     if (!res.ok) {
-      throw new Error(`Impossibile scaricare manifest.json (${res.status}) da ${manifestUrl}`);
+      throw new Error(`Failed to fetch manifest.json (${res.status}) from ${manifestUrl}`);
     }
     this.manifest = await res.json();
     const version = String(this.manifest.version || '1');
 
-    // Invalida cache IndexedDB se la versione del manifest è cambiata
+    // Invalidate IndexedDB cache if manifest version changed
     const savedVersion = await this.#idbGet('meta', 'manifestVersion');
     if (savedVersion && savedVersion !== version) {
       await this.clearCache();
@@ -61,7 +61,7 @@ export class AssetStreamer {
       this.fileIndex.set(this.#normPath(f.rel), f);
     }
 
-    // Precarica solo le intestazioni TOC degli archivi AFS (pochi KB via Range)
+    // Preload only AFS TOC headers (a few KB via Range)
     for (const afs of this.manifest.afs || []) {
       await this.#loadAfsToc(afs);
     }
@@ -72,7 +72,7 @@ export class AssetStreamer {
 
   async prefetchBootAssets() {
     if (!this.manifest) {
-      throw new Error('AssetStreamer.init() non eseguito');
+      throw new Error('AssetStreamer.init() has not been called');
     }
     const bootRelPaths = [];
     for (const candidate of [
@@ -92,7 +92,7 @@ export class AssetStreamer {
     for (const rel of bootRelPaths) {
       const sz = this.getFileSize(rel);
       if (sz <= 0) continue;
-      // Legge a blocchi così la cache IndexedDB li salva per i caricamenti successivi
+      // Read in chunks so IndexedDB caches them for future sessions
       let off = 0;
       while (off < sz) {
         const len = Math.min(this.chunkSizeBytes, sz - off);
@@ -106,7 +106,7 @@ export class AssetStreamer {
   }
 
   /**
-   * Restituisce la dimensione in byte di `relPath` o -1 se assente.
+   * Returns the size in bytes of `relPath`, or -1 if missing.
    * @param {string} relPath
    * @returns {number}
    */
@@ -116,8 +116,8 @@ export class AssetStreamer {
   }
 
   /**
-   * Risolve un percorso relativo di gioco (file sciolto o `<part>/<index>.bin`)
-   * in `{ url, baseOffset, size }`.
+   * Resolves a relative game path (loose file or `<part>/<index>.bin`)
+   * into `{ key, url, baseOffset, size }`.
    */
   resolvePath(relPath) {
     const norm = this.#normPath(relPath);
@@ -131,7 +131,7 @@ export class AssetStreamer {
       };
     }
 
-    // Controlla se è `<part>/<index>.bin` dentro un AFS montato
+    // Check if it is `<part>/<index>.bin` inside a mounted AFS archive
     const m = /^([a-z0-9_]+)\/(\d+)\.bin$/i.exec(norm);
     if (m) {
       const part = m[1].toLowerCase();
@@ -154,7 +154,7 @@ export class AssetStreamer {
   }
 
   /**
-   * Legge `length` byte a partire da `offset` in `relPath` usando RAM -> IDB -> Range CDN.
+   * Reads `length` bytes starting at `offset` in `relPath` via RAM -> IDB -> CDN Range.
    * @param {string} relPath
    * @param {number} offset
    * @param {number} length
@@ -163,7 +163,7 @@ export class AssetStreamer {
   async readRange(relPath, offset, length) {
     const resolved = this.resolvePath(relPath);
     if (!resolved) {
-      throw new Error(`Asset non trovato nel manifest/AFS: ${relPath}`);
+      throw new Error(`Asset not found in manifest/AFS: ${relPath}`);
     }
     if (offset < 0 || offset >= resolved.size || length <= 0) {
       return new Uint8Array(0);
@@ -223,11 +223,11 @@ export class AssetStreamer {
     let source = 'idb';
     if (!headerBytes) {
       source = 'cdn';
-      // Legge intestazione iniziale (8 byte + fino a 65536 voci = max 512 KB, o tocBytes dichiarato)
+      // Read initial header (8 bytes + up to 65536 entries = max 512 KB, or declared tocBytes)
       const firstProbe = afs.tocBytes ? afs.tocBytes - 1 : 8 + 16384 * 8 - 1;
       const head = await this.#fetchHttpRange(url, 0, firstProbe);
       if (head.byteLength < 8 || head[0] !== 0x41 || head[1] !== 0x46 || head[2] !== 0x53) {
-        throw new Error(`Intestazione AFS non valida per ${afs.urlPath}`);
+        throw new Error(`Invalid AFS header for ${afs.urlPath}`);
       }
       const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
       const count = dv.getUint32(4, true);
@@ -267,7 +267,7 @@ export class AssetStreamer {
       return inRam;
     }
 
-    // Deduplicazione richieste concorrenti sullo stesso chunk
+    // Deduplicate concurrent requests for the same chunk
     if (this.inflight.has(cacheKey)) {
       return this.inflight.get(cacheKey);
     }
@@ -284,12 +284,12 @@ export class AssetStreamer {
         return arr;
       }
 
-      // 3. HTTP Range Request dalla CDN
+      // 3. HTTP Range Request from CDN
       const arr = await this.#fetchHttpRange(url, start, end);
       this.stats.rangeRequests++;
       this.stats.bytesFromCdn += arr.byteLength;
       this.#putRam(cacheKey, arr);
-      // Salva in IndexedDB in background senza rallentare il ritorno al worker
+      // Persist to IndexedDB in background without delaying return to worker
       this.#idbPut('chunks', cacheKey, arr).catch(() => {});
       this.#emitProgress('stream', 1, 'cdn', relPath, arr.byteLength, arr.byteLength);
       return arr;
@@ -312,11 +312,11 @@ export class AssetStreamer {
           headers: { Range: `bytes=${start}-${end}` },
         });
         if (res.status !== 206 && res.status !== 200) {
-          throw new Error(`HTTP ${res.status} per Range ${start}-${end}`);
+          throw new Error(`HTTP ${res.status} for Range ${start}-${end}`);
         }
         const buf = new Uint8Array(await res.arrayBuffer());
         if (res.status === 200 && start > 0) {
-          // Server non-range fallback: estrae lo slice richiesto
+          // Non-range server fallback: extract the requested slice
           return buf.slice(start, end + 1);
         }
         return buf;

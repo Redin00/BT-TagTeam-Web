@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Server locale standalone (Node.js built-in HTTP + RFC 6455 WebSocket, zero dipendenze esterne)
- * che replica esattamente il protocollo Cloudflare Worker + Durable Object TagRelay di `worker.js`.
+ * Standalone Node.js TagNet room signaling & relay server (built-in HTTP + RFC 6455 WebSocket,
+ * zero external dependencies).
  *
- * Uso:
+ * Usage:
  *   node server/tagnet-worker/local-server.mjs [--port 8787]
  */
 import crypto from 'node:crypto';

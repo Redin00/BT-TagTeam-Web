@@ -1,7 +1,7 @@
 import { AssetStreamer } from './asset-streamer.js';
 import { NetBridge } from './net-bridge.js';
 
-/** Bitmask PS2 DualShock 2 coerente con `gs_input.c` / `pad.h`. */
+/** PS2 DualShock 2 bitmask matching `gs_input.c` / `pad.h`. */
 export const PS2_PAD = Object.freeze({
   SELECT: 0x0001,
   L3: 0x0002,
@@ -26,7 +26,7 @@ const WEB_VFS_OP_READ = 2;
 const WEB_VFS_DATA_CAP = 1024 * 1024;
 const WEB_NET_HTTP_RESP_CAP = 32768;
 const WEB_NET_RING_CAP = 256 * 1024;
-const WEB_NET_RX_OFFSET = 544 + WEB_NET_RING_CAP; // sizeof(WebNetRelayChannel) fino a .rx (262688)
+const WEB_NET_RX_OFFSET = 544 + WEB_NET_RING_CAP; // sizeof(WebNetRelayChannel) up to .rx (262688)
 
 const UTF8_ENC = new TextEncoder();
 
@@ -35,11 +35,11 @@ function align4(n) {
 }
 
 /**
- * Orchestratore client-side Step 1:
- *  - istanzia `bt3.wasm` con pthreads/WebGL2 (`OffscreenCanvas`)
- *  - monta IDBFS su `/saves` e carica `bt3.wasm.dat` / `bt3.wasm.mem` in MEMFS
- *  - serve richieste VFS/HTTP/Relay su SharedArrayBuffer senza bloccare il main thread
- *  - mappa HTML5 Gamepad API + tastiera verso `WebBT3_SetInputState`.
+ * Step 1 client-side orchestrator:
+ *  - instantiates `bt3.wasm` with pthreads/WebGL2 (`OffscreenCanvas`)
+ *  - mounts IDBFS at `/saves` and loads `bt3.wasm.dat` / `bt3.wasm.mem` into MEMFS
+ *  - serves VFS/HTTP/Relay requests over SharedArrayBuffer without blocking the main thread
+ *  - maps HTML5 Gamepad API + keyboard inputs to `WebBT3_SetInputState`.
  */
 export class BT3Runtime extends EventTarget {
   /**
@@ -103,13 +103,13 @@ export class BT3Runtime extends EventTarget {
   }
 
   /**
-   * Inizializza WASM + IDBFS + manifest CDN (se `skipAssets` è false).
+   * Initializes WASM + IDBFS + CDN manifest (if `skipAssets` is false).
    * @param {{ skipAssets?: boolean }} [opts]
    */
   async init(opts = {}) {
     if (typeof globalThis.crossOriginIsolated !== 'undefined' && !globalThis.crossOriginIsolated) {
       throw new Error(
-        'crossOriginIsolated non attivo: SharedArrayBuffer e pthreads WASM richiedono header COOP/COEP.'
+        'crossOriginIsolated is not active: SharedArrayBuffer and WASM pthreads require COOP/COEP headers.'
       );
     }
 
@@ -208,7 +208,7 @@ export class BT3Runtime extends EventTarget {
         resolve();
       });
     });
-    // Garanzia nel caso onRuntimeInitialized sia già scattato prima dell'assegnazione
+    // Fallback in case onRuntimeInitialized fired before assignment
     if (!this.vfsPtr) {
       this.#wireCallbacks(mod, () => {
         if (!runtime._ready) {
@@ -241,7 +241,7 @@ export class BT3Runtime extends EventTarget {
     return this.streamer.prefetchBootAssets();
   }
 
-  /** Test diagnostico Step 1 su Range HTTP + cache IndexedDB + RAM LRU. */
+  /** Step 1 diagnostic test for HTTP Range + IndexedDB cache + RAM LRU. */
   async testAssetStreaming() {
     if (!this.streamer.manifest) {
       await this.streamer.init();
@@ -305,7 +305,7 @@ export class BT3Runtime extends EventTarget {
   async joinRoom(code, playerName, watch = false) {
     const cleanCode = String(code || '').trim().toUpperCase();
     if (!cleanCode) {
-      throw new Error('Codice stanza mancante');
+      throw new Error('Missing room code');
     }
     if (playerName) this.playerName = playerName;
     await this.#ensureBootReady();
@@ -391,7 +391,7 @@ export class BT3Runtime extends EventTarget {
 
   async #ensureBootReady() {
     if (!this.module) {
-      throw new Error('BT3Runtime.init() non eseguito');
+      throw new Error('BT3Runtime.init() has not been called');
     }
     await this._readyPromise;
     if (!this.streamer.manifest && this.cdnBaseUrl) {
@@ -630,7 +630,7 @@ export class BT3Runtime extends EventTarget {
         Atomics.store(u32, txIdx + 1, wp);
         break;
       }
-      // Copia in Uint8Array non-shared prima di inviare via WebSocket / DataChannel
+      // Copy into a non-shared Uint8Array before sending over WebSocket / DataChannel
       const pkt = new Uint8Array(plen);
       const pOff = (off + 4) % cap;
       const first = cap - pOff;
@@ -917,7 +917,7 @@ function writeU32Ring(u8, dataPtr, cap, off, val) {
 async function fetchBuffer(url) {
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) {
-    throw new Error(`Fetch fallito (${res.status}) per ${url}`);
+    throw new Error(`Fetch failed (${res.status}) for ${url}`);
   }
   return res.arrayBuffer();
 }
