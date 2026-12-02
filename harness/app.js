@@ -18,6 +18,20 @@ const coiEl = $('st-coi');
 coiEl.textContent = globalThis.crossOriginIsolated ? 'Active (SAB OK)' : 'DISABLED';
 coiEl.className = globalThis.crossOriginIsolated ? 'ok' : 'err';
 
+const dirtyInputs = new Set();
+$('cdn-url').addEventListener('input', () => dirtyInputs.add('cdn-url'));
+$('net-url').addEventListener('input', () => dirtyInputs.add('net-url'));
+
+const configReady = (async () => {
+  try {
+    const res = await fetch('/harness/config.json', { cache: 'no-store' });
+    if (!res.ok) return;
+    const cfg = await res.json();
+    if (cfg.cdnBaseUrl && !dirtyInputs.has('cdn-url')) $('cdn-url').value = cfg.cdnBaseUrl;
+    if (cfg.netServiceUrl && !dirtyInputs.has('net-url')) $('net-url').value = cfg.netServiceUrl;
+  } catch {}
+})();
+
 let runtime = null;
 
 function createOrUpdateRuntime() {
@@ -86,6 +100,7 @@ function createOrUpdateRuntime() {
 
 $('btn-init').addEventListener('click', async () => {
   try {
+    await configReady;
     const rt = createOrUpdateRuntime();
     $('st-wasm').textContent = 'Loading...';
     await rt.init({ skipAssets: true });
@@ -102,6 +117,7 @@ $('btn-init').addEventListener('click', async () => {
 
 $('btn-stream').addEventListener('click', async () => {
   try {
+    await configReady;
     const rt = createOrUpdateRuntime();
     const res = await rt.testAssetStreaming();
     appendLog(
@@ -116,6 +132,7 @@ $('btn-stream').addEventListener('click', async () => {
 
 $('btn-solo').addEventListener('click', async () => {
   try {
+    await configReady;
     const rt = createOrUpdateRuntime();
     if (!rt.module) await rt.init();
     await rt.startSolo();
@@ -129,6 +146,7 @@ $('btn-solo').addEventListener('click', async () => {
 
 $('btn-host').addEventListener('click', async () => {
   try {
+    await configReady;
     const rt = createOrUpdateRuntime();
     if (!rt.module) await rt.init();
     await rt.hostRoom($('player-name').value.trim());
@@ -142,6 +160,7 @@ $('btn-host').addEventListener('click', async () => {
 
 $('btn-join').addEventListener('click', async () => {
   try {
+    await configReady;
     const rt = createOrUpdateRuntime();
     if (!rt.module) await rt.init();
     const code = $('room-code').value.trim();

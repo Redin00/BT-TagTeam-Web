@@ -10,15 +10,17 @@ export class AssetStreamer {
    * @param {object} opts
    * @param {string} opts.cdnBaseUrl CDN base URL (e.g. Cloudflare R2 or dev-cdn-server)
    * @param {string} [opts.cacheName='BT3AssetCache']
-   * @param {number} [opts.ramLimitBytes=67108864] RAM LRU cache limit (default 64 MB)
-   * @param {number} [opts.chunkSizeBytes=262144] Range chunk size (default 256 KB)
+   * @param {number} [opts.ramLimitBytes=134217728] RAM LRU cache limit (default 128 MB)
+   * @param {number} [opts.chunkSizeBytes=2097152] Range chunk size (default 2 MB)
+   * @param {number} [opts.smallFileWholeBytes=4194304] Fetch small loose files whole in one request (default 4 MB)
    * @param {(info: object) => void} [opts.onProgress]
    */
   constructor(opts = {}) {
     this.cdnBaseUrl = (opts.cdnBaseUrl || '').replace(/\/+$/, '');
     this.cacheName = opts.cacheName || 'BT3AssetCache';
-    this.ramLimitBytes = opts.ramLimitBytes ?? 64 * 1024 * 1024;
-    this.chunkSizeBytes = opts.chunkSizeBytes ?? 256 * 1024;
+    this.ramLimitBytes = opts.ramLimitBytes ?? 128 * 1024 * 1024;
+    this.chunkSizeBytes = opts.chunkSizeBytes ?? 2 * 1024 * 1024;
+    this.smallFileWholeBytes = opts.smallFileWholeBytes ?? 4 * 1024 * 1024;
     this.onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
 
     this.manifest = null;
@@ -48,13 +50,14 @@ export class AssetStreamer {
     }
     this.manifest = await res.json();
     const version = String(this.manifest.version || '1');
+    const cacheVersion = `${version}:cs${this.chunkSizeBytes}:wf${this.smallFileWholeBytes}`;
 
-    // Invalidate IndexedDB cache if manifest version changed
+    // Invalidate IndexedDB cache if manifest version or chunk layout changed
     const savedVersion = await this.#idbGet('meta', 'manifestVersion');
-    if (savedVersion && savedVersion !== version) {
+    if (savedVersion && savedVersion !== cacheVersion) {
       await this.clearCache();
     }
-    await this.#idbPut('meta', 'manifestVersion', version);
+    await this.#idbPut('meta', 'manifestVersion', cacheVersion);
 
     this.fileIndex.clear();
     for (const f of this.manifest.files || []) {
@@ -92,6 +95,12 @@ export class AssetStreamer {
     for (const rel of bootRelPaths) {
       const sz = this.getFileSize(rel);
       if (sz <= 0) continue;
+      if (sz <= this.smallFileWholeBytes) {
+        await this.readRange(rel, 0, sz);
+        doneBytes += sz;
+        this.#emitProgress('boot', totalBytes > 0 ? doneBytes / totalBytes : 1, 'cdn', rel, doneBytes, totalBytes);
+        continue;
+      }
       // Read in chunks so IndexedDB caches them for future sessions
       let off = 0;
       while (off < sz) {
@@ -128,6 +137,8 @@ export class AssetStreamer {
         url: `${this.cdnBaseUrl}/${direct.urlPath || norm}`,
         baseOffset: 0,
         size: direct.size,
+        totalSize: direct.size,
+        isLoose: true,
       };
     }
 
@@ -146,6 +157,8 @@ export class AssetStreamer {
             url: toc.url,
             baseOffset,
             size,
+            totalSize: toc.size,
+            isLoose: false,
           };
         }
       }
@@ -170,18 +183,49 @@ export class AssetStreamer {
     }
 
     const clampedLen = Math.min(length, resolved.size - offset);
+    if (resolved.isLoose && resolved.size <= this.smallFileWholeBytes) {
+      const fileBuf = await this.#fetchChunk(
+        resolved.key,
+        resolved.url,
+        0,
+        0,
+        resolved.size - 1,
+        relPath,
+        'whole'
+      );
+      return fileBuf.slice(offset, offset + clampedLen);
+    }
+
     const out = new Uint8Array(clampedLen);
     const absStart = resolved.baseOffset + offset;
     const absEnd = absStart + clampedLen;
 
+    const firstChunk = Math.floor(absStart / this.chunkSizeBytes);
+    const lastChunk = Math.floor((absEnd - 1) / this.chunkSizeBytes);
+    const jobs = [];
+    for (let chunkIndex = firstChunk; chunkIndex <= lastChunk; chunkIndex++) {
+      const chunkStart = chunkIndex * this.chunkSizeBytes;
+      let chunkEnd = chunkStart + this.chunkSizeBytes - 1;
+      if (resolved.totalSize > 0 && chunkEnd >= resolved.totalSize) {
+        chunkEnd = resolved.totalSize - 1;
+      }
+      jobs.push(
+        this.#fetchChunk(
+          resolved.key,
+          resolved.url,
+          chunkIndex,
+          chunkStart,
+          chunkEnd,
+          relPath,
+          this.chunkSizeBytes
+        ).then((chunkBuf) => ({ chunkStart, chunkBuf }))
+      );
+    }
+
+    const fetched = await Promise.all(jobs);
     let written = 0;
     let cursor = absStart;
-    while (cursor < absEnd) {
-      const chunkIndex = Math.floor(cursor / this.chunkSizeBytes);
-      const chunkStart = chunkIndex * this.chunkSizeBytes;
-      const chunkEnd = chunkStart + this.chunkSizeBytes - 1;
-      const chunkBuf = await this.#fetchChunk(resolved.key, resolved.url, chunkIndex, chunkStart, chunkEnd, relPath);
-
+    for (const { chunkStart, chunkBuf } of fetched) {
       const inChunkOffset = cursor - chunkStart;
       const take = Math.min(absEnd - cursor, chunkBuf.byteLength - inChunkOffset);
       if (take <= 0) break;
@@ -250,12 +294,12 @@ export class AssetStreamer {
     for (let i = 0; i < count * 2; i++) {
       entries[i] = dv.getUint32(8 + i * 4, true);
     }
-    this.afsTocs.set(part, { url, count, entries });
+    this.afsTocs.set(part, { url, count, entries, size: afs.size || 0 });
     this.#emitProgress('toc', 1, source, afs.urlPath, headerBytes.byteLength, headerBytes.byteLength);
   }
 
-  async #fetchChunk(keyPrefix, url, chunkIndex, start, end, relPath) {
-    const cacheKey = `${keyPrefix}#${chunkIndex}`;
+  async #fetchChunk(keyPrefix, url, chunkIndex, start, end, relPath, tag = this.chunkSizeBytes) {
+    const cacheKey = `${keyPrefix}#${tag}#${chunkIndex}`;
 
     // 1. RAM LRU
     const inRam = this.ramCache.get(cacheKey);

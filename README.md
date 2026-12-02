@@ -16,19 +16,6 @@ Play **Dragon Ball Z: Budokai Tenkaichi 3** with the **Tag Team** multiplayer mo
 
 ---
 
-## 🗺️ Project Roadmap
-
-- [x] **Step 1 — Core Engine, Asset Streaming & Netcode**
-  - WebAssembly + WebGL2 engine port
-  - On-demand asset streaming with persistent browser caching
-  - Online room signaling, relay server, and minimal test harness
-- [ ] **Step 2 — Modern Fighting-Game UI/UX** *(Up Next)*
-  - React / Next.js + Tailwind CSS interface
-  - Room lobby (*Create Room*, *Join with Code*, *Solo / Practice*)
-  - Live download & cache progress bar, visual DualShock-style controller mapper, and in-game HUD overlay
-
----
-
 ## 🚀 Quick Start (Local Testing)
 
 ### Prerequisites
@@ -36,13 +23,16 @@ Play **Dragon Ball Z: Budokai Tenkaichi 3** with the **Tag Team** multiplayer mo
 - **Node.js 20+**
 - **Python 3**, **CMake**, **Git**, and **7-Zip (`7z`)**
 
-### 1. Build the WebAssembly Engine
+### 1. Build the Engine & Web UI
 ```bash
 # Install Emscripten & build SDL3 for WebAssembly
 ./tools/setup-toolchain.sh
 
 # Compile the game engine into build/web/
 python3 engine/port/tools/wasm.py
+
+# Install UI dependencies & build the React Web UI into web/dist/
+npm --prefix web install && npm --prefix web run build
 ```
 
 ### 2. Run Locally
@@ -61,11 +51,11 @@ node server/tagnet-worker/local-server.mjs --port 8787
 # Terminal 2 — Synthetic asset server
 node tools/dev-cdn-server.mjs --synthetic --port 8788
 
-# Terminal 3 — Web server
+# Terminal 3 — Web server (COOP/COEP)
 node harness/serve.mjs --port 8080
 ```
 
-Then open **`http://localhost:8080/harness/index.html`** in your browser.
+Then open **`http://localhost:8080/`** in your browser (or `/harness/index.html` for the minimal diagnostic page).
 
 </details>
 
@@ -88,10 +78,10 @@ Then open **`http://localhost:8080/harness/index.html`** in your browser.
    # Terminal 2 — Asset CDN server
    node tools/dev-cdn-server.mjs --dir ./cdn-assets --port 8788
 
-   # Terminal 3 — Web server
+   # Terminal 3 — Web server (COOP/COEP)
    node harness/serve.mjs --port 8080
    ```
-4. Open **`http://localhost:8080/harness/index.html`** and click **Start Engine (Solo)**, or open a second tab to test **Create Room (Host)** / **Join Room (Guest)**.
+4. Open **`http://localhost:8080/`** (or `npm --prefix web run dev` on `http://127.0.0.1:5173/` during UI development).
 
 </details>
 
@@ -114,7 +104,8 @@ BT-TagTeam-Web/
 ├── runtime/              # Browser runtime (WASM loader, asset streaming, netcode bridge)
 ├── server/tagnet-worker/ # Online room & relay server (Node.js)
 ├── tools/                # Toolchain setup, asset packager, and local CDN server
-├── harness/              # Minimal Step 1 test page and local web server
+├── web/                  # Responsive React + Vite + Tailwind CSS UI
+├── harness/              # Minimal Step 1 diagnostic page and COOP/COEP web server
 └── ARCHITECTURE.md       # Technical architecture overview
 ```
 
@@ -132,17 +123,35 @@ node server/tagnet-worker/test.mjs
 
 ## ☁️ Production Deployment
 
-You can host everything on **one domain** on your VPS, optionally offloading the large game assets (`cdn-assets/`) to **Cloudflare R2**.
+You can host the Web UI, multiplayer backend, and assets on **one domain** (behind Nginx/Caddy with TLS), optionally offloading `cdn-assets/` to **Cloudflare R2**.
 
 > [!IMPORTANT]
-> Your web server **must** send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so WebAssembly pthreads work.
+> The Web UI **must** be served over HTTPS with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so WebAssembly pthreads (`SharedArrayBuffer`) work.
 
-- **Web App & Multiplayer (Own VPS — Nginx/Caddy + Node.js):**
-  1. Serve `build/web/`, `runtime/`, and `harness/` statically.
-  2. Run `node server/tagnet-worker/local-server.mjs --port 8787` (via `pm2` or `systemd`) and reverse-proxy `/v1/` (with WebSocket upgrade) to `127.0.0.1:8787`.
-- **Game Assets (`cdn-assets/`):**
-  - **On the same VPS:** Serve `cdn-assets/` statically (Nginx/Caddy handle HTTP `206` Range requests out of the box — disable `gzip` on `/cdn-assets/`).
-  - **Or on Cloudflare R2 (CDN only):** Upload `cdn-assets/` with `rclone` (multipart upload for the large `.AFS` files), apply `cdn-assets/r2-cors.json`, and add `Cross-Origin-Resource-Policy: cross-origin`.
+### 1. Web UI & Engine (Frontend)
+1. Build both the engine and the React UI:
+   ```bash
+   python3 engine/port/tools/wasm.py
+   npm --prefix web install && npm --prefix web run build
+   ```
+2. Configure `.env` (or `/config.json`) with your public URLs:
+   ```json
+   { "cdnBaseUrl": "https://cdn.example.com", "netServiceUrl": "https://play.example.com" }
+   ```
+3. Serve behind your reverse proxy using **either** option:
+   - **Quickest (Node server):** Run `node harness/serve.mjs --port 8080` (automatically serves `web/dist/`, `build/web/`, `runtime/`, `/config.json` from `.env`, and COOP/COEP headers) and proxy `/` to `127.0.0.1:8080`.
+   - **Pure Nginx/Caddy:** Serve `web/dist/` at `/` (with SPA fallback to `index.html`), mount `build/web/` and `runtime/` at `/build/web/` and `/runtime/`, and serve `/config.json` with the COOP/COEP headers above.
+
+### 2. Multiplayer Backend (Signaling & Relay)
+1. Start the standalone Node.js server (manage with `systemd` or `pm2`):
+   ```bash
+   node server/tagnet-worker/local-server.mjs --port 8787
+   ```
+2. Reverse-proxy `/v1/` (HTTP + WebSocket `Upgrade` / `Connection` headers) to `127.0.0.1:8787` (or host on a separate subdomain and set `netServiceUrl` accordingly).
+
+### 3. Game Assets (`cdn-assets/`)
+- **Same VPS:** Serve `cdn-assets/` statically with HTTP `206` Range requests enabled (disable `gzip` on `/cdn-assets/`).
+- **Cloudflare R2:** Upload `cdn-assets/` with `rclone` (multipart upload for large `.AFS` files), apply `cdn-assets/r2-cors.json`, and ensure `Cross-Origin-Resource-Policy: cross-origin` is returned.
 
 ---
 

@@ -505,24 +505,29 @@ upper_done:
    texture layer, +2 TEX0_2 of the toon layer, +3 / +4 the primitive tags of the two layers (NLOOP = vertices,
    PRIM in the tag), +5 the vertices, three quadwords each. */
 static int hle_program0(void) {
-    uint8_t pkt[32];
-    uint64_t tag[2];
+    uint8_t pkt0[32], pkt1[32];
+    uint64_t tag0[2], tag1[2];
     uint32_t top = vu.top & 0x3FF, count;
-    int layer;
 
-    memcpy(tag, &vu.mem[(top + 3) * 16], 16);
-    count = (uint32_t)(tag[0] & 0x7FFF);
+    memcpy(tag0, &vu.mem[(top + 3) * 16], 16);
+    count = (uint32_t)(tag0[0] & 0x7FFF);
     if (count < 3 || top + 5 + count * 3 > 1024) {
         return 0;
     }
     extern int gsNoToon; /* gs_draw.c */
-    for (layer = 0; layer < (gsNoToon ? 1 : 2); layer++) {
-        memcpy(pkt, &vu.mem[top * 16], 16);
-        memcpy(pkt + 16, &vu.mem[(top + 1 + (uint32_t)layer) * 16], 16);
-        Gs_Gif(pkt, 2); /* the layer's TEX0 */
-        memcpy(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 16);
-        Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF); /* PRIM from the tag */
-        GsGpu_DrawVu0(layer, (int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
+    memcpy(pkt0, &vu.mem[top * 16], 16);
+    memcpy(pkt0 + 16, &vu.mem[(top + 1) * 16], 16);
+    if (gsNoToon) {
+        Gs_Gif(pkt0, 2); /* layer 0 TEX0 */
+        Gs_RegWrite(0, (tag0[0] >> 47) & 0x7FF); /* PRIM from the tag */
+        GsGpu_DrawVu0(0, (int)((tag0[0] >> 56) & 1), (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
+    } else {
+        memcpy(pkt1, &vu.mem[top * 16], 16);
+        memcpy(pkt1 + 16, &vu.mem[(top + 2) * 16], 16);
+        memcpy(tag1, &vu.mem[(top + 4) * 16], 16);
+        GsGpu_DrawVu0Pair(pkt0, (tag0[0] >> 47) & 0x7FF, (int)((tag0[0] >> 56) & 1),
+                          pkt1, (tag1[0] >> 47) & 0x7FF, (int)((tag1[0] >> 56) & 1),
+                          1, (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
     }
     sStatKicks++;
     return 1;
@@ -533,13 +538,12 @@ static int hle_program0(void) {
    its coordinates from the normal in a camera-aligned frame (vu0.vert layer 5). A batch whose first normal has
    0 in the low 16 bits of its 4th word is not drawn. */
 static int hle_program1(void) {
-    uint8_t pkt[32];
-    uint64_t tag[2];
+    uint8_t pkt0[32], pkt1[32];
+    uint64_t tag0[2], tag1[2];
     uint32_t top = vu.top & 0x3FF, count, mark;
-    int layer;
 
-    memcpy(tag, &vu.mem[(top + 3) * 16], 16);
-    count = (uint32_t)(tag[0] & 0x7FFF);
+    memcpy(tag0, &vu.mem[(top + 3) * 16], 16);
+    count = (uint32_t)(tag0[0] & 0x7FFF);
     if (count < 3 || top + 5 + count * 3 > 1024) {
         return 0;
     }
@@ -547,14 +551,14 @@ static int hle_program1(void) {
     if ((mark & 0xFFFF) == 0) {
         return 1;
     }
-    for (layer = 0; layer < 2; layer++) {
-        memcpy(pkt, &vu.mem[top * 16], 16);
-        memcpy(pkt + 16, layer == 0 ? &vu.mem[(top + 1) * 16] : &vu.mem[26 * 16], 16);
-        Gs_Gif(pkt, 2); /* the layer's TEX0 */
-        memcpy(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 16);
-        Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF); /* PRIM from the tag */
-        GsGpu_DrawVu0(layer == 0 ? 0 : 5, (int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
-    }
+    memcpy(pkt0, &vu.mem[top * 16], 16);
+    memcpy(pkt0 + 16, &vu.mem[(top + 1) * 16], 16);
+    memcpy(pkt1, &vu.mem[top * 16], 16);
+    memcpy(pkt1 + 16, &vu.mem[26 * 16], 16);
+    memcpy(tag1, &vu.mem[(top + 4) * 16], 16);
+    GsGpu_DrawVu0Pair(pkt0, (tag0[0] >> 47) & 0x7FF, (int)((tag0[0] >> 56) & 1),
+                      pkt1, (tag1[0] >> 47) & 0x7FF, (int)((tag1[0] >> 56) & 1),
+                      5, (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
     sStatKicks++;
     return 1;
 }

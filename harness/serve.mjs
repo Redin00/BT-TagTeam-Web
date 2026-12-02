@@ -25,9 +25,13 @@ const MIME_TYPES = {
   '.mem': 'application/octet-stream',
   '.map': 'text/plain; charset=utf-8',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
   '.mpg': 'video/mpeg',
   '.wav': 'audio/wav',
   '.ttf': 'font/ttf',
+  '.woff2': 'font/woff2',
   '.tsv': 'text/tab-separated-values; charset=utf-8',
 };
 
@@ -53,31 +57,35 @@ function coopCoepHeaders(extra = {}) {
   };
 }
 
+function loadEnvConfig(rootDir) {
+  const vars = {};
+  for (const name of ['.env', '.env.local']) {
+    const p = path.join(rootDir, name);
+    if (!fs.existsSync(p)) continue;
+    for (const raw of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      vars[key] = val;
+    }
+  }
+  return {
+    cdnBaseUrl: process.env.BT3_CDN_URL || vars.BT3_CDN_URL || '',
+    netServiceUrl: process.env.BT3_NET_URL || vars.BT3_NET_URL || '',
+  };
+}
+
 export function createHarnessServer(rootDir = ROOT) {
-  return http.createServer((req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    let pathname = decodeURIComponent(reqUrl.pathname);
+  const webDistDir = path.join(rootDir, 'web', 'dist');
+  const webIndex = path.join(webDistDir, 'index.html');
 
-    if (pathname === '/' || pathname === '/harness') {
-      res.writeHead(302, coopCoepHeaders({ Location: '/harness/index.html' }));
-      res.end();
-      return;
-    }
-
-    if (!ALLOWED_PREFIXES.some((p) => pathname.startsWith(p))) {
-      res.writeHead(403, coopCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
-      res.end('403 Forbidden\n');
-      return;
-    }
-
-    const safeRel = path.posix.normalize(pathname).replace(/^\/+/, '');
-    const fullPath = path.resolve(rootDir, safeRel);
-    if (!fullPath.startsWith(rootDir + path.sep)) {
-      res.writeHead(403, coopCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
-      res.end('403 Forbidden\n');
-      return;
-    }
-
+  const serveFile = (fullPath, req, res) => {
     fs.stat(fullPath, (err, st) => {
       if (err || !st.isFile()) {
         res.writeHead(404, coopCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
@@ -99,6 +107,67 @@ export function createHarnessServer(rootDir = ROOT) {
       }
       fs.createReadStream(fullPath).pipe(res);
     });
+  };
+
+  return http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = decodeURIComponent(reqUrl.pathname);
+
+    if (pathname === '/harness') {
+      res.writeHead(302, coopCoepHeaders({ Location: '/harness/index.html' }));
+      res.end();
+      return;
+    }
+
+    if (pathname === '/') {
+      if (fs.existsSync(webIndex)) {
+        serveFile(webIndex, req, res);
+        return;
+      }
+      res.writeHead(302, coopCoepHeaders({ Location: '/harness/index.html' }));
+      res.end();
+      return;
+    }
+
+    if (pathname === '/config.json' || pathname === '/harness/config.json') {
+      const payload = Buffer.from(JSON.stringify(loadEnvConfig(rootDir)));
+      res.writeHead(200, coopCoepHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(payload.length),
+        'Cache-Control': 'no-store',
+      }));
+      res.end(req.method === 'HEAD' ? undefined : payload);
+      return;
+    }
+
+    if (!ALLOWED_PREFIXES.some((p) => pathname.startsWith(p))) {
+      // Check built frontend assets under web/dist/, falling back to index.html for clean SPA routes
+      if (fs.existsSync(webIndex)) {
+        const distRel = path.posix.normalize(pathname).replace(/^\/+/, '');
+        const distFull = path.resolve(webDistDir, distRel);
+        if (distFull.startsWith(webDistDir + path.sep) && fs.existsSync(distFull) && fs.statSync(distFull).isFile()) {
+          serveFile(distFull, req, res);
+          return;
+        }
+        if (!path.extname(pathname)) {
+          serveFile(webIndex, req, res);
+          return;
+        }
+      }
+      res.writeHead(403, coopCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end('403 Forbidden\n');
+      return;
+    }
+
+    const safeRel = path.posix.normalize(pathname).replace(/^\/+/, '');
+    const fullPath = path.resolve(rootDir, safeRel);
+    if (!fullPath.startsWith(rootDir + path.sep)) {
+      res.writeHead(403, coopCoepHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end('403 Forbidden\n');
+      return;
+    }
+
+    serveFile(fullPath, req, res);
   });
 }
 

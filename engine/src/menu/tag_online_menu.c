@@ -26,7 +26,11 @@ typedef struct OnlineButton {s32 id,enabled;f32 x,y,w,h;} OnlineButton;
 static OnlineButton buttons[80];
 static s32 buttonCount,focus,page,frames,previousPhase,choice,group,option,editValue;
 static s32 editing,returnPage,connectRole,quit,ownArc,oldMenuMode,pointerX,pointerY,draftRevision;
+#ifdef __EMSCRIPTEN__
+static char address[64]="",hostPort[8]="7001",notice[192],lastMessage[192];
+#else
 static char address[64]="127.0.0.1:7001",hostPort[8]="7001",notice[192],lastMessage[192];
+#endif
 static s32 noticeFrames;
 static s32 pendingPick=-1;
 void TagOnlineMenu_Open(void);
@@ -156,6 +160,15 @@ static char *online_line(char *other) {
 }
 static void connect(void) {
     s32 ip[4]={0},port=7001,n=0,i,j=0,digits=0;char host[64];
+#ifdef __EMSCRIPTEN__
+    (void)ip; (void)n; (void)j; (void)digits; (void)host; (void)port;
+    if(connectRole==0) {
+        TagNet_Start(0,"",0);go(HOME,0);return;
+    }
+    for(i=0;address[i]>='0'&&address[i]<='9';i++){}
+    if(i==6 && !address[i]){TagNet_Start(connectRole,address,0);go(HOME,connectRole);return;}
+    say("Enter the 6-digit online room code.");return;
+#else
     if(connectRole==0) {
         port=0;for(i=0;hostPort[i]>='0'&&hostPort[i]<='9';i++)port=port*10+hostPort[i]-'0';
         if(!i||hostPort[i]||port<1024||port>65535){say("Use a port between 1024 and 65535.");return;}
@@ -177,16 +190,25 @@ static void connect(void) {
     if(j){port=0;for(i=j+1;address[i]>='0'&&address[i]<='9';i++){port=port*10+address[i]-'0';if(port>65535)break;}
         if(address[i] || i==j+1 || port<1024 || port>65535){say("Use a port between 1024 and 65535.");return;}}
     sprintf(host,"%d.%d.%d.%d",ip[0],ip[1],ip[2],ip[3]);TagNet_Start(connectRole,host,port);go(HOME,connectRole);
+#endif
 }
 static void activate(s32 id) {
     TagNetConfig c=room.config;s32 n,i,k,team;
     if(page==HOME) {
+#ifdef __EMSCRIPTEN__
+        if(id==0){TagNet_Start(0,"",0);return;}
+#else
         if(id==0){connectRole=0;go(ADDRESS,14);}
+#endif
         if(id==1 || id==2){connectRole=id;go(ADDRESS,0);}
         if(id==3)quit=1;
     } else if(page==ADDRESS) {
         static char keys[]="123456789.0:";char *a=entry();n=Ps_Len(a);
+#ifdef __EMSCRIPTEN__
+        if(id<12 && n<6 && id!=9 && id!=11){a[n]=keys[id];a[n+1]=0;}
+#else
         if(id<12 && n<(connectRole?60:5) && (connectRole || (id!=9&&id!=11))){a[n]=keys[id];a[n+1]=0;}
+#endif
         if(id==12 && n)a[n-1]=0;
         if(id==13)a[0]=0;
         if(id==14)connect();
@@ -279,7 +301,11 @@ static void input(void) {
     if(page==ADDRESS) {
         s32 ch;while((ch=PortTbo_TextRead())!=0) {
             char *a=entry();s32 len=Ps_Len(a);
+#ifdef __EMSCRIPTEN__
+            if(ch>='0'&&ch<='9'&&len<6){a[len]=ch;a[len+1]=0;}
+#else
             if(((ch>='0'&&ch<='9')||(connectRole&&(ch=='.'||ch==':')))&&len<(connectRole?60:5)){a[len]=ch;a[len+1]=0;}
+#endif
             else if(ch==8&&len)a[len-1]=0;
             else if(ch==13)connect();else if(ch==27)go(HOME,connectRole);
         }
@@ -347,7 +373,11 @@ static void home(void) {
     heading(TagNet_IsParty()?"ONLINE LOBBY":"MODDED ONLINE","");
     load_face(PortGame_IsBT4()?3:0);texture(facePic,20,88,154,268);
     button(0,190,102,294,63,"Host a Room",1);left(209,144,"Choose the teams, stage and battle rules.",0.58f,258,2);
+#ifdef __EMSCRIPTEN__
+    button(1,190,181,294,63,"Join a Room",1);left(209,223,"Enter the 6-digit online room code.",0.58f,258,2);
+#else
     button(1,190,181,294,63,"Join a Room",1);left(209,223,"Enter the room's online code or the host's address.",0.58f,258,2);
+#endif
     if(!TagNet_IsParty()){button(2,190,260,294,63,"Watch a Room",1);left(209,302,"Follow any fighter or use the free camera.",0.58f,258,2);}
     else {left(209,277,"Practice together between matches.",0.67f,258,3);left(209,304,"Take a player slot at team setup, or watch.",0.58f,258,2);}
     button(3,190,343,140,30,"Back",1);
@@ -355,12 +385,21 @@ static void home(void) {
 }
 static void connection(void) {
     s32 i;static char *keys[]={"1","2","3","4","5","6","7","8","9",".","0",":"};
+#ifdef __EMSCRIPTEN__
+    heading(connectRole==2?"WATCH A ROOM":"JOIN A ROOM","ENTER 6-DIGIT ROOM CODE");
+    plate(36,87,440,45,1,0);text(256,96,entry()[0]?entry():"Type here or use the keypad",1.0f,415,1);
+    for(i=0;i<12;i++)button(i,144+76*(i%3),151+39*(i/3),70,33,keys[i],i!=9&&i!=11);
+    button(12,48,318,113,31,"Delete",1);button(13,171,318,113,31,"Clear",1);
+    button(14,294,318,170,31,connectRole==2?"Spectate":"Connect",1);button(15,48,360,113,30,"Back",1);
+    text(319,367,"Enter the 6-digit room code from the host",0.67f,282,3);
+#else
     heading(connectRole==0?"HOST A ROOM":connectRole==2?"WATCH A ROOM":"JOIN A ROOM",connectRole==0?"CONNECTION PORT":"ONLINE CODE OR HOST ADDRESS");
     plate(36,87,440,45,1,0);text(256,96,entry()[0]?entry():"Type here or use the keypad",1.0f,415,1);
     for(i=0;i<12;i++)button(i,144+76*(i%3),151+39*(i/3),70,33,keys[i],connectRole || (i!=9&&i!=11));
     button(12,48,318,113,31,"Delete",1);button(13,171,318,113,31,"Clear",1);
     button(14,294,318,170,31,connectRole==0?"Open Room":connectRole==2?"Spectate":"Connect",1);button(15,48,360,113,30,"Back",1);
     text(319,367,connectRole?"Code  123456  or  192.168.1.5:7001":"Default port  7001 - you also get an online code",0.67f,282,3);
+#endif
 }
 static void lobby(void) {
     TagNetConfig *c=&room.config;s32 team,j,i,p,readyCount=0;f32 x,y;

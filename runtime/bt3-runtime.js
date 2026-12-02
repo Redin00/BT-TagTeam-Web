@@ -21,6 +21,46 @@ export const PS2_PAD = Object.freeze({
   SQUARE: 0x8000,
 });
 
+export const DEFAULT_KEY_MAP = Object.freeze({
+  ArrowUp: PS2_PAD.UP,
+  ArrowDown: PS2_PAD.DOWN,
+  ArrowLeft: PS2_PAD.LEFT,
+  ArrowRight: PS2_PAD.RIGHT,
+  KeyW: PS2_PAD.UP,
+  KeyS: PS2_PAD.DOWN,
+  KeyA: PS2_PAD.LEFT,
+  KeyD: PS2_PAD.RIGHT,
+  KeyI: PS2_PAD.TRIANGLE,
+  KeyL: PS2_PAD.CIRCLE,
+  KeyK: PS2_PAD.CROSS,
+  KeyJ: PS2_PAD.SQUARE,
+  KeyU: PS2_PAD.L1,
+  KeyO: PS2_PAD.R1,
+  KeyQ: PS2_PAD.L2,
+  KeyE: PS2_PAD.R2,
+  Enter: PS2_PAD.START,
+  ShiftRight: PS2_PAD.SELECT,
+});
+
+export const DEFAULT_GAMEPAD_MAP = Object.freeze({
+  0: PS2_PAD.CROSS,
+  1: PS2_PAD.CIRCLE,
+  2: PS2_PAD.SQUARE,
+  3: PS2_PAD.TRIANGLE,
+  4: PS2_PAD.L1,
+  5: PS2_PAD.R1,
+  6: PS2_PAD.L2,
+  7: PS2_PAD.R2,
+  8: PS2_PAD.SELECT,
+  9: PS2_PAD.START,
+  10: PS2_PAD.L3,
+  11: PS2_PAD.R3,
+  12: PS2_PAD.UP,
+  13: PS2_PAD.DOWN,
+  14: PS2_PAD.LEFT,
+  15: PS2_PAD.RIGHT,
+});
+
 const WEB_VFS_OP_STAT = 1;
 const WEB_VFS_OP_READ = 2;
 const WEB_VFS_DATA_CAP = 1024 * 1024;
@@ -81,6 +121,8 @@ export class BT3Runtime extends EventTarget {
     this.relayPtr = 0;
     this.frameBoxPtr = 0;
     this._lastFrameSeq = 0;
+    this._presentBitmapCtx = null;
+    this._pendingBitmap = null;
     this._presentBuf = null;
     this._presentGl = null;
     this._present2d = null;
@@ -95,6 +137,12 @@ export class BT3Runtime extends EventTarget {
     this._started = false;
     this._padRaf = 0;
     this._keyMask = 0;
+    this._virtualMask = 0;
+    this._virtualAxes = { lx: 128, ly: 128, rx: 128, ry: 128 };
+    this._keyMap = { ...DEFAULT_KEY_MAP };
+    this._gamepadMap = { ...DEFAULT_GAMEPAD_MAP };
+    this._deadzone = 0.1;
+    this._keyboardCapture = true;
     this._keyHandlersBound = false;
     this._lastTelemetry = null;
     this._wasmDirUrl = '';
@@ -129,7 +177,7 @@ export class BT3Runtime extends EventTarget {
     ];
 
     const [{ default: createBT3Module }, datBuf, memBuf, preloadedFiles] = await Promise.all([
-      import(this.wasmJsUrl),
+      import(/* @vite-ignore */ this.wasmJsUrl),
       fetchBuffer(this.datUrl),
       fetchBuffer(this.memUrl),
       Promise.all(
@@ -149,7 +197,7 @@ export class BT3Runtime extends EventTarget {
       resolveReady = res;
     });
 
-    if (this.canvas && !this._presentGl && !this._present2d) {
+    if (this.canvas && !this._presentBitmapCtx && !this._presentGl && !this._present2d) {
       this.#initPresenter();
     }
     const dummyCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : undefined;
@@ -309,10 +357,10 @@ export class BT3Runtime extends EventTarget {
     }
     if (playerName) this.playerName = playerName;
     await this.#ensureBootReady();
-    if (!this._started && !watch) {
+    if (!this._started) {
       this._started = true;
       this.configure({ playerName: this.playerName });
-      this.module.ccall('WebBT3_Start', null, ['number', 'string'], [2, cleanCode]);
+      this.module.ccall('WebBT3_Start', null, ['number', 'string'], [watch ? 3 : 2, cleanCode]);
       return;
     }
     this.module.ccall('WebBT3_JoinRoom', null, ['string', 'string', 'number'], [cleanCode, this.playerName, watch ? 1 : 0]);
@@ -332,6 +380,47 @@ export class BT3Runtime extends EventTarget {
   toggleOverlay() {
     if (!this.module) return;
     this.module.ccall('WebBT3_ToggleOverlay', null, [], []);
+  }
+
+  /**
+   * Queue a thread-safe live graphics/performance update applied at the next frame boundary.
+   */
+  setGraphics({
+    scale4 = 8,
+    tagLite = false,
+    tagFlat = false,
+    frameSkip = true,
+    fxOff = 0,
+    smoothMotion = 0,
+    smooth2d = true,
+    glow = 60,
+    glare = 60,
+    sharpBlur = true,
+    hudLayout = 0,
+  } = {}) {
+    if (!this.module) return;
+    try {
+      this.module.ccall(
+        'WebBT3_SetGraphics',
+        null,
+        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        [
+          scale4 | 0,
+          tagLite ? 1 : 0,
+          frameSkip ? 1 : 0,
+          fxOff | 0,
+          smoothMotion | 0,
+          smooth2d ? 1 : 0,
+          glow | 0,
+          glare | 0,
+          sharpBlur ? 1 : 0,
+          hudLayout | 0,
+          tagFlat ? 1 : 0,
+        ]
+      );
+    } catch {
+      // Ignore if WASM build does not export WebBT3_SetGraphics
+    }
   }
 
   getTelemetry() {
@@ -354,7 +443,7 @@ export class BT3Runtime extends EventTarget {
     const poll = () => {
       if (this.module && this._started) {
         this.#pollGamepads();
-        if (this.frameBoxPtr) {
+        if (!this._presentBitmapCtx && this.frameBoxPtr) {
           this.#presentLatestFrame();
         }
       }
@@ -373,6 +462,11 @@ export class BT3Runtime extends EventTarget {
   dispose() {
     this.stopGamepadPolling();
     this.netBridge.closeRelay();
+    if (this._pendingBitmap) {
+      try { this._pendingBitmap.close(); } catch {}
+      this._pendingBitmap = null;
+    }
+    this._presentBitmapCtx = null;
     if (this._presentGl) {
       const gl = this._presentGl;
       if (this._presentTex) gl.deleteTexture(this._presentTex);
@@ -411,6 +505,26 @@ export class BT3Runtime extends EventTarget {
     this.httpPtr = mod._WebBT3_GetHttpChannelPtr();
     this.relayPtr = mod._WebBT3_GetRelayChannelPtr();
     this.frameBoxPtr = mod._WebBT3_GetFrameMailboxPtr();
+
+    if (this._presentBitmapCtx && this.frameBoxPtr) {
+      Atomics.store(mod.HEAP32, (this.frameBoxPtr >> 2) + 7, 1);
+      mod.__bt3OnFrame = (bmp) => {
+        if (!bmp) return;
+        if (!this._presentBitmapCtx || !this.canvas) {
+          try { bmp.close(); } catch {}
+          return;
+        }
+        try {
+          if (this.canvas.width !== bmp.width || this.canvas.height !== bmp.height) {
+            this.canvas.width = bmp.width;
+            this.canvas.height = bmp.height;
+          }
+          this._presentBitmapCtx.transferFromImageBitmap(bmp);
+        } catch {
+          try { bmp.close(); } catch {}
+        }
+      };
+    }
 
     mod.__bt3OnVfsRequest = (ptr) => {
       this.#handleVfsRequest(mod, ptr);
@@ -460,6 +574,9 @@ export class BT3Runtime extends EventTarget {
     mod.__bt3OnTelemetry = (jsonText) => {
       try {
         const data = JSON.parse(jsonText);
+        if (data.started === undefined) {
+          data.started = this._started ? 1 : 0;
+        }
         data.assets = this.streamer.getStats();
         data.peers = this.netBridge.getPeerSummary();
         this._lastTelemetry = data;
@@ -678,34 +795,82 @@ export class BT3Runtime extends EventTarget {
     Atomics.store(u32, rxIdx, (wp + need) >>> 0);
   }
 
+  /**
+   * Replace the active keyboard code -> PS2_PAD bit mapping.
+   */
+  setKeyMap(keyMap) {
+    this._keyMap = { ...(keyMap || DEFAULT_KEY_MAP) };
+    this._keyMask = 0;
+  }
+
+  getKeyMap() {
+    return { ...this._keyMap };
+  }
+
+  /**
+   * Replace the active standard Gamepad button index -> PS2_PAD bit mapping.
+   */
+  setGamepadMap(gamepadMap) {
+    this._gamepadMap = { ...(gamepadMap || DEFAULT_GAMEPAD_MAP) };
+  }
+
+  getGamepadMap() {
+    return { ...this._gamepadMap };
+  }
+
+  setDeadzone(deadzone) {
+    const dz = Number(deadzone);
+    if (Number.isFinite(dz)) {
+      this._deadzone = Math.max(0.02, Math.min(0.45, dz));
+    }
+  }
+
+  /**
+   * Pause or resume keyboard gameplay capture (for modals and keybind listening).
+   */
+  setKeyboardCapture(enabled) {
+    this._keyboardCapture = Boolean(enabled);
+    if (!this._keyboardCapture) {
+      this._keyMask = 0;
+      if (this.module && this._started) {
+        this.#pollGamepads();
+      }
+    }
+  }
+
+  /**
+   * Feed virtual touch controls into Player 1 (slot 0) input state.
+   */
+  setVirtualInput({ mask, lx, ly, rx, ry } = {}) {
+    if (typeof mask === 'number') this._virtualMask = mask & 0xffff;
+    if (typeof lx === 'number') this._virtualAxes.lx = clampByte(lx);
+    if (typeof ly === 'number') this._virtualAxes.ly = clampByte(ly);
+    if (typeof rx === 'number') this._virtualAxes.rx = clampByte(rx);
+    if (typeof ry === 'number') this._virtualAxes.ry = clampByte(ry);
+    if (this.module && this._started) {
+      this.#pollGamepads();
+    }
+  }
+
+  getInputSnapshot() {
+    return {
+      keyMask: this._keyMask,
+      virtualMask: this._virtualMask,
+      combinedMask: (this._keyMask | this._virtualMask) & 0xffff,
+      connectedGamepads: this._connectedGamepads || 0,
+    };
+  }
+
   #bindKeyboard() {
     if (this._keyHandlersBound || typeof window === 'undefined') return;
     this._keyHandlersBound = true;
-    const keyMap = {
-      ArrowUp: PS2_PAD.UP,
-      ArrowDown: PS2_PAD.DOWN,
-      ArrowLeft: PS2_PAD.LEFT,
-      ArrowRight: PS2_PAD.RIGHT,
-      KeyW: PS2_PAD.UP,
-      KeyS: PS2_PAD.DOWN,
-      KeyA: PS2_PAD.LEFT,
-      KeyD: PS2_PAD.RIGHT,
-      KeyI: PS2_PAD.TRIANGLE,
-      KeyL: PS2_PAD.CIRCLE,
-      KeyK: PS2_PAD.CROSS,
-      KeyJ: PS2_PAD.SQUARE,
-      KeyU: PS2_PAD.L1,
-      KeyO: PS2_PAD.R1,
-      KeyQ: PS2_PAD.L2,
-      KeyE: PS2_PAD.R2,
-      Enter: PS2_PAD.START,
-      ShiftRight: PS2_PAD.SELECT,
-    };
 
     window.addEventListener('keydown', (e) => {
+      if (!this._keyboardCapture) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/i.test(e.target.tagName)) return;
-      const bit = keyMap[e.code];
+      const bit = this._keyMap[e.code];
       if (bit) {
+        if (this._started) e.preventDefault();
         this._keyMask |= bit;
         if (this.module && this._started) {
           this.#pollGamepads();
@@ -713,9 +878,20 @@ export class BT3Runtime extends EventTarget {
       }
     });
     window.addEventListener('keyup', (e) => {
-      const bit = keyMap[e.code];
+      const bit = this._keyMap[e.code];
       if (bit) {
+        if (this._started && this._keyboardCapture) e.preventDefault();
         this._keyMask &= ~bit;
+        if (this.module && this._started) {
+          this.#pollGamepads();
+        }
+      }
+    });
+    window.addEventListener('blur', () => {
+      if (this._keyMask !== 0 || this._virtualMask !== 0) {
+        this._keyMask = 0;
+        this._virtualMask = 0;
+        this._virtualAxes = { lx: 128, ly: 128, rx: 128, ry: 128 };
         if (this.module && this._started) {
           this.#pollGamepads();
         }
@@ -725,6 +901,13 @@ export class BT3Runtime extends EventTarget {
 
   #initPresenter() {
     if (!this.canvas) return;
+    try {
+      const bmpCtx = this.canvas.getContext('bitmaprenderer');
+      if (bmpCtx) {
+        this._presentBitmapCtx = bmpCtx;
+        return;
+      }
+    } catch {}
     const gl = this.canvas.getContext('webgl2', {
       alpha: false,
       depth: false,
@@ -795,7 +978,7 @@ export class BT3Runtime extends EventTarget {
     const u8 = this.module.HEAPU8;
 
     const seq1 = Atomics.load(i32, base + 0);
-    if (seq1 === 0 || seq1 === this._lastFrameSeq) return;
+    if (seq1 === 0 || (seq1 & 1) !== 0 || seq1 === this._lastFrameSeq) return;
     const slot = Atomics.load(i32, base + 1) & 1;
     const w = Atomics.load(i32, base + 2) | 0;
     const h = Atomics.load(i32, base + 3) | 0;
@@ -810,7 +993,7 @@ export class BT3Runtime extends EventTarget {
     this._presentBuf.set(u8.subarray(ptr, ptr + byteLen));
 
     const seq2 = Atomics.load(i32, base + 0);
-    if (((seq2 - seq1) >>> 0) >= 2) return;
+    if (seq2 !== seq1) return;
     this._lastFrameSeq = seq1;
 
     if (this._presentGl) {
@@ -855,34 +1038,36 @@ export class BT3Runtime extends EventTarget {
     let connected = 0;
     for (let slot = 0; slot < 4; slot++) {
       const gp = pads[slot];
-      let mask = slot === 0 ? this._keyMask : 0;
-      let lx = 128;
-      let ly = 128;
-      let rx = 128;
-      let ry = 128;
+      let mask = slot === 0 ? (this._keyMask | this._virtualMask) : 0;
+      let lx = slot === 0 ? this._virtualAxes.lx : 128;
+      let ly = slot === 0 ? this._virtualAxes.ly : 128;
+      let rx = slot === 0 ? this._virtualAxes.rx : 128;
+      let ry = slot === 0 ? this._virtualAxes.ry : 128;
       if (gp && gp.connected) {
         connected++;
         const b = gp.buttons;
-        if (b[0]?.pressed) mask |= PS2_PAD.CROSS;
-        if (b[1]?.pressed) mask |= PS2_PAD.CIRCLE;
-        if (b[2]?.pressed) mask |= PS2_PAD.SQUARE;
-        if (b[3]?.pressed) mask |= PS2_PAD.TRIANGLE;
-        if (b[4]?.pressed) mask |= PS2_PAD.L1;
-        if (b[5]?.pressed) mask |= PS2_PAD.R1;
-        if (b[6]?.pressed || (b[6]?.value ?? 0) > 0.35) mask |= PS2_PAD.L2;
-        if (b[7]?.pressed || (b[7]?.value ?? 0) > 0.35) mask |= PS2_PAD.R2;
-        if (b[8]?.pressed) mask |= PS2_PAD.SELECT;
-        if (b[9]?.pressed) mask |= PS2_PAD.START;
-        if (b[10]?.pressed) mask |= PS2_PAD.L3;
-        if (b[11]?.pressed) mask |= PS2_PAD.R3;
-        if (b[12]?.pressed) mask |= PS2_PAD.UP;
-        if (b[13]?.pressed) mask |= PS2_PAD.DOWN;
-        if (b[14]?.pressed) mask |= PS2_PAD.LEFT;
-        if (b[15]?.pressed) mask |= PS2_PAD.RIGHT;
-        lx = axisToByte(gp.axes[0] ?? 0);
-        ly = axisToByte(gp.axes[1] ?? 0);
-        rx = axisToByte(gp.axes[2] ?? 0);
-        ry = axisToByte(gp.axes[3] ?? 0);
+        for (const [idxStr, bit] of Object.entries(this._gamepadMap)) {
+          const idx = Number(idxStr);
+          const btn = b[idx];
+          if (!btn) continue;
+          const analogTrig = (idx === 6 || idx === 7) && (btn.value ?? 0) > 0.35;
+          if (btn.pressed || analogTrig) {
+            mask |= bit;
+          }
+        }
+        const dz = this._deadzone;
+        const gLx = axisToByte(gp.axes[0] ?? 0, dz);
+        const gLy = axisToByte(gp.axes[1] ?? 0, dz);
+        const gRx = axisToByte(gp.axes[2] ?? 0, dz);
+        const gRy = axisToByte(gp.axes[3] ?? 0, dz);
+        if (slot !== 0 || (lx === 128 && ly === 128)) {
+          lx = gLx;
+          ly = gLy;
+        }
+        if (slot !== 0 || (rx === 128 && ry === 128)) {
+          rx = gRx;
+          ry = gRy;
+        }
       }
       this.setInputState(slot, mask, lx, ly, rx, ry);
     }
@@ -894,9 +1079,13 @@ export class BT3Runtime extends EventTarget {
   }
 }
 
-function axisToByte(v) {
-  const dead = Math.abs(v) < 0.1 ? 0 : v;
-  return Math.max(0, Math.min(255, Math.round((dead + 1) * 127.5)));
+function clampByte(v) {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function axisToByte(v, deadzone = 0.1) {
+  const dead = Math.abs(v) < deadzone ? 0 : v;
+  return clampByte((dead + 1) * 127.5);
 }
 
 function readU32Ring(u8, dataPtr, cap, off) {

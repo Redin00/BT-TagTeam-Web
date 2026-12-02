@@ -1,6 +1,7 @@
 #include "web_bridge.h"
 #include "web_vfs.h"
 #include "web_net.h"
+#include "gs/ui.h"
 
 #include <SDL3/SDL.h>
 #include <pthread.h>
@@ -22,10 +23,23 @@ float gWebBgmVolume = 1.0f;
 float gWebSfxVolume = 1.0f;
 
 static int32_t sStartFlag = 0;
-static int sStartMode = 0; /* 0=solo/boot, 1=host, 2=join */
+static int sStartMode = 0; /* 0=solo/boot, 1=host, 2=join, 3=watch */
+static int sAutoOnline = 0;
 static char sStartCode[16] = "";
 static char sPlayerName[32] = "WebWarrior";
 static int sBootTriggered = 0;
+static int sGfxPending = 0;
+static int sGfxScale4 = 8;
+static int sGfxTagLite = 0;
+static int sGfxTagFlat = 0;
+static int sGfxFrameSkip = 1;
+static int sGfxFxOff = 0;
+static int sGfxInterp = 0;
+static int sGfxSmooth2d = 1;
+static int sGfxGlow = 60;
+static int sGfxGlare = 60;
+static int sGfxSharpBlur = 1;
+static int sGfxHudLayout = 0;
 
 /* External engine functions */
 extern void Port_SettingSave(const char *name, int value);
@@ -118,6 +132,7 @@ void WebBT3_Configure(const char *netServiceUrl, const char *playerName, int tou
 EMSCRIPTEN_KEEPALIVE
 void WebBT3_Start(int mode, const char *roomCode) {
     sStartMode = mode;
+    sAutoOnline = (mode >= 1 && mode <= 3) ? 1 : 0;
     if (roomCode != NULL) {
         snprintf(sStartCode, sizeof(sStartCode), "%s", roomCode);
     } else {
@@ -127,6 +142,18 @@ void WebBT3_Start(int mode, const char *roomCode) {
 #ifdef __EMSCRIPTEN__
     emscripten_futex_wake((void *)&sStartFlag, 1);
 #endif
+}
+
+int WebBT3_IsOnlineBoot(void) {
+    return (sStartMode >= 1 && sStartMode <= 3) ? 1 : 0;
+}
+
+int WebBT3_TakeAutoOnline(void) {
+    if (!sAutoOnline) {
+        return 0;
+    }
+    sAutoOnline = 0;
+    return 1;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -153,7 +180,7 @@ void WebBT3_JoinRoom(const char *code, const char *playerName, int watch) {
     }
     TagNet_Enable(1);
     TagNet_Party(1);
-    TagNet_Start(watch ? 10 : 1, code, 0);
+    TagNet_Start(watch ? 2 : 1, code, 0);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -193,12 +220,77 @@ void WebBT3_ToggleOverlay(void) {
     Ui_Toggle();
 }
 
+EMSCRIPTEN_KEEPALIVE
+void WebBT3_SetGraphics(int scale4, int tagLite, int frameSkip, int fxOff,
+                        int smoothMotion, int smooth2d, int glow, int glare,
+                        int sharpBlur, int hudLayout, int tagFlat) {
+    if (scale4 < 4) scale4 = 4;
+    if (scale4 > 16) scale4 = 16;
+    if (smoothMotion < 0) smoothMotion = 0;
+    if (smoothMotion > 1) smoothMotion = 1;
+    if (glow < 0) glow = 0;
+    if (glow > 200) glow = 200;
+    if (glare < 0) glare = 0;
+    if (glare > 200) glare = 200;
+    if (hudLayout < 0) hudLayout = 0;
+    if (hudLayout > 2) hudLayout = 2;
+    sGfxScale4 = scale4;
+    sGfxTagLite = tagLite != 0;
+    sGfxFrameSkip = frameSkip != 0;
+    sGfxFxOff = fxOff & 0xFF;
+    sGfxInterp = smoothMotion;
+    sGfxSmooth2d = smooth2d != 0;
+    sGfxGlow = glow;
+    sGfxGlare = glare;
+    sGfxSharpBlur = sharpBlur != 0;
+    sGfxHudLayout = hudLayout;
+    sGfxTagFlat = tagFlat != 0;
+    __atomic_store_n(&sGfxPending, 1, __ATOMIC_RELEASE);
+}
+
+void WebBT3_ApplyPendingGraphics(void) {
+    if (!__atomic_exchange_n(&sGfxPending, 0, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    PortVideo v;
+    GsGpu_GetSettings(&v);
+    v.scale4 = sGfxScale4;
+    v.tagLite = sGfxTagLite;
+    v.frameSkip = sGfxFrameSkip;
+    v.fxOff = sGfxFxOff;
+    v.smooth2d = sGfxSmooth2d;
+    v.glow = sGfxGlow;
+    v.glare = sGfxGlare;
+    v.sharpBlur = sGfxSharpBlur;
+    v.hudLayout = sGfxHudLayout;
+    GsGpu_SetSettings(&v);
+    {
+        extern int gsInterp;
+        extern void GsDraw_TagFlatSet(int on);
+        GsDraw_TagFlatSet(sGfxTagFlat);
+        Port_SettingSave("interp", sGfxInterp);
+        if (gsInterp >= 0) {
+            gsInterp = sGfxInterp;
+        }
+        Port_SettingsWrite();
+    }
+}
+
 static char sTelemetryJson[1024];
+static unsigned sPresentedFrames = 0;
 
 EMSCRIPTEN_KEEPALIVE
 const char *WebBT3_GetTelemetryJson(void) {
     extern unsigned gGsFrame;
     extern unsigned gPortVBlanks;
+    extern int gsScale4;
+    extern int gsInterp;
+    extern uint32_t gsDrawCount;
+    extern int gsTexCount;
+    extern unsigned gsFxOff;
+    extern int Port_TagLite(void);
+    extern int GsDraw_TagFlat(void);
+    extern int GsDraw_FrameSkip(void);
     char statusLine[160] = "";
     char roomCode[16] = "";
     int pingMs = -1;
@@ -209,12 +301,21 @@ const char *WebBT3_GetTelemetryJson(void) {
     }
 
     snprintf(sTelemetryJson, sizeof(sTelemetryJson),
-             "{\"started\":%d,\"frames\":%u,\"vblanks\":%u,\"netActive\":%d,\"inMatch\":%d,"
+             "{\"started\":%d,\"frames\":%u,\"vblanks\":%u,\"scale4\":%d,\"draws\":%u,\"textures\":%d,"
+             "\"tagLite\":%d,\"tagFlat\":%d,\"frameSkip\":%d,\"fxOff\":%u,\"smoothMotion\":%d,\"netActive\":%d,\"inMatch\":%d,"
              "\"roomCode\":\"%s\",\"status\":\"%s\",\"pingMs\":%d}",
              __atomic_load_n(&sStartFlag, __ATOMIC_ACQUIRE),
-             gGsFrame,
+             sPresentedFrames ? sPresentedFrames : gGsFrame,
              gPortVBlanks,
-             TagNet_Active(),
+             gsScale4,
+             gsDrawCount,
+             gsTexCount,
+             Port_TagLite() ? 1 : 0,
+             GsDraw_TagFlat() ? 1 : 0,
+             GsDraw_FrameSkip() ? 1 : 0,
+             gsFxOff,
+             gsInterp > 0 ? 1 : 0,
+             (TagNet_Active() || TagLink_Active()) ? 1 : 0,
              TagNet_InMatch(),
              roomCode,
              statusLine,
@@ -257,27 +358,45 @@ void WebBT3_WaitUntilStarted(void) {
         sBootTriggered = 1;
         if (sStartMode == 1) {
             WebBT3_HostRoom(sPlayerName);
-        } else if (sStartMode == 2 && sStartCode[0] != '\0') {
-            WebBT3_JoinRoom(sStartCode, sPlayerName, 0);
+        } else if ((sStartMode == 2 || sStartMode == 3) && sStartCode[0] != '\0') {
+            WebBT3_JoinRoom(sStartCode, sPlayerName, sStartMode == 3 ? 1 : 0);
         }
     }
 }
 
 void WebBT3_TickTelemetry(unsigned frameCount) {
+    extern unsigned gPortLiveBlanks;
+    extern unsigned gPortVBlanks;
+    extern int gsScale4;
+    extern int gsInterp;
+    extern uint32_t gsDrawCount;
+    extern int gsTexCount;
+    extern unsigned gsFxOff;
+    extern int Port_TagLite(void);
+    extern int GsDraw_TagFlat(void);
+    extern int GsDraw_FrameSkip(void);
     static Uint64 lastTickMs = 0;
     static unsigned lastFrames = 0;
+    static unsigned lastLiveBlanks = 0;
+    sPresentedFrames = frameCount;
     Uint64 now = SDL_GetTicks();
     if (lastTickMs == 0) {
         lastTickMs = now;
         lastFrames = frameCount;
+        lastLiveBlanks = gPortLiveBlanks;
         return;
     }
-    if (now - lastTickMs < 500) {
+    Uint64 elapsedMs = now - lastTickMs;
+    if (elapsedMs < 500) {
         return;
     }
-    float fps = (float)(frameCount - lastFrames) * 1000.0f / (float)(now - lastTickMs);
+    float fps = (float)(frameCount - lastFrames) * 1000.0f / (float)elapsedMs;
+    float speedPct = (float)(gPortLiveBlanks - lastLiveBlanks) * 1000.0f / (float)elapsedMs * (100.0f / 60.0f);
+    if (speedPct < 0.0f) speedPct = 0.0f;
+    if (speedPct > 200.0f) speedPct = 200.0f;
     lastTickMs = now;
     lastFrames = frameCount;
+    lastLiveBlanks = gPortLiveBlanks;
 
     char statusLine[160] = "";
     char roomCode[16] = "";
@@ -286,14 +405,15 @@ void WebBT3_TickTelemetry(unsigned frameCount) {
         TagLink_Status(statusLine, sizeof(statusLine), roomCode, sizeof(roomCode));
         pingMs = TagLink_RttMs(0);
     }
-    (void)fps;
 #ifdef __EMSCRIPTEN__
-    static char json[512];
-    extern unsigned gPortVBlanks;
+    static char json[768];
     snprintf(json, sizeof(json),
-             "{\"fps\":%.1f,\"frames\":%u,\"vblanks\":%u,\"netActive\":%d,\"inMatch\":%d,"
+             "{\"fps\":%.1f,\"speedPct\":%.0f,\"frames\":%u,\"vblanks\":%u,\"scale4\":%d,\"draws\":%u,\"textures\":%d,"
+             "\"tagLite\":%d,\"tagFlat\":%d,\"frameSkip\":%d,\"fxOff\":%u,\"smoothMotion\":%d,\"netActive\":%d,\"inMatch\":%d,"
              "\"roomCode\":\"%s\",\"status\":\"%s\",\"pingMs\":%d}",
-             fps, frameCount, gPortVBlanks, TagNet_Active(), TagNet_InMatch(),
+             fps, speedPct, frameCount, gPortVBlanks, gsScale4, gsDrawCount, gsTexCount,
+             Port_TagLite() ? 1 : 0, GsDraw_TagFlat() ? 1 : 0, GsDraw_FrameSkip() ? 1 : 0, gsFxOff, gsInterp > 0 ? 1 : 0,
+             (TagNet_Active() || TagLink_Active()) ? 1 : 0, TagNet_InMatch(),
              roomCode, statusLine, pingMs);
     MAIN_THREAD_ASYNC_EM_ASM({
         if (typeof Module !== 'undefined' && typeof Module.__bt3OnTelemetry === 'function') {

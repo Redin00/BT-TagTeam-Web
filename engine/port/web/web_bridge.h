@@ -17,6 +17,9 @@ void WebBT3_NotifyReady(void);
 void WebBT3_NotifyError(const char *msg);
 void WebBT3_WaitUntilStarted(void);
 void WebBT3_TickTelemetry(unsigned frameCount);
+void WebBT3_ApplyPendingGraphics(void);
+int WebBT3_IsOnlineBoot(void);
+int WebBT3_TakeAutoOnline(void);
 
 #ifdef __cplusplus
 }

@@ -192,9 +192,18 @@ s32 FirstRun_Main(void) {
     }
     BootCard_Run(2);
     res = Sprite_Unpack(MPACK_AT(gMenuArc0, 3), NULL, NULL);
+#ifdef __EMSCRIPTEN__
+    {
+        extern int WebBT3_IsOnlineBoot(void);
+        if (!WebBT3_IsOnlineBoot() && FIRSTRUN_SHOW("skip_logos")) {
+            Logo_ShowAll(res);
+        }
+    }
+#else
     if (FIRSTRUN_SHOW("skip_logos")) {
         Logo_ShowAll(res);
     }
+#endif
     if (res != NULL) {
         Heap_Free(res);
     }
@@ -203,9 +212,18 @@ s32 FirstRun_Main(void) {
         gMenuArc0 = NULL;
     }
     FirstRun_WaitPartition(2);
+#ifdef __EMSCRIPTEN__
+    {
+        extern int WebBT3_IsOnlineBoot(void);
+        if (!WebBT3_IsOnlineBoot() && FIRSTRUN_SHOW("skip_intro")) {
+            Movie_PlayOpening();
+        }
+    }
+#else
     if (FIRSTRUN_SHOW("skip_intro")) {
         Movie_PlayOpening();
     }
+#endif
     PadWatch_SetEnabled(1);
     return 1;
 }

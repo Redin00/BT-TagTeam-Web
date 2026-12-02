@@ -69,6 +69,15 @@ s32 Progress_Main(s32 arg) {
         FirstRun_Main();
         gProgress->flags &= ~MPROG_FIRST_RUN;
     }
+#ifdef __EMSCRIPTEN__
+    {
+        extern int WebBT3_TakeAutoOnline(void);
+        if (WebBT3_TakeAutoOnline()) {
+            gPortScreen = PORT_SCREEN_TAG_LOBBY;
+            gProgress->mode = MPROG_MODE_PORT_SCREEN;
+        }
+    }
+#endif
     flags = BattleResult_GetFlags();
     reason = BattleResult_GetReason();
     if (flags & 8) {

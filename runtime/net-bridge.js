@@ -155,7 +155,7 @@ export class NetBridge {
   getPeerSummary() {
     const out = [];
     for (const [id, p] of this.peers.entries()) {
-      out.push({ id, transport: p.ready ? 'p2p-webrtc' : 'ws-relay' });
+      out.push({ id, connected: true, transport: p.ready ? 'p2p-webrtc' : 'ws-relay' });
     }
     return out;
   }
@@ -175,20 +175,35 @@ export class NetBridge {
     const peer = this.#ensurePeer(senderId);
     if (msg.type === 'offer') {
       await peer.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      await this.#flushIce(peer);
       const answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
       this.#sendSignal(senderId, { type: 'answer', sdp: answer.sdp });
     } else if (msg.type === 'answer') {
       await peer.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      await this.#flushIce(peer);
     } else if (msg.type === 'ice' && msg.candidate) {
-      await peer.pc.addIceCandidate(msg.candidate);
+      if (!peer.pc.remoteDescription) {
+        peer.pendingIce.push(msg.candidate);
+      } else {
+        await peer.pc.addIceCandidate(msg.candidate);
+      }
+    }
+  }
+
+  async #flushIce(peer) {
+    while (peer.pendingIce.length > 0) {
+      const candidate = peer.pendingIce.shift();
+      try {
+        await peer.pc.addIceCandidate(candidate);
+      } catch {}
     }
   }
 
   #ensurePeer(peerId) {
     if (this.peers.has(peerId)) return this.peers.get(peerId);
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    const entry = { pc, dc: null, ready: false };
+    const entry = { pc, dc: null, ready: false, pendingIce: [] };
     this.peers.set(peerId, entry);
 
     pc.addEventListener('icecandidate', (ev) => {

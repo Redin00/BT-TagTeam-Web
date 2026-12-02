@@ -214,7 +214,24 @@ int Port_TagDown(int bit) {
     if (sTagDown < 0) {
         sTagDown = 1 | 4 | 8 | (Port_Setting("tag_flat", 0) != 0 ? 2 : 0);
     }
+    if (bit == 2) {
+        return (sTagDown & 2) != 0;
+    }
     return gPortTagFight && (sTagDown & bit) != 0;
+}
+int GsDraw_TagFlat(void) {
+    if (sTagDown < 0) {
+        sTagDown = 1 | 4 | 8 | (Port_Setting("tag_flat", 0) != 0 ? 2 : 0);
+    }
+    return (sTagDown & 2) != 0;
+}
+void GsDraw_TagFlatSet(int on) {
+    if (sTagDown < 0) {
+        sTagDown = 1 | 4 | 8 | (Port_Setting("tag_flat", 0) != 0 ? 2 : 0);
+    }
+    if (on) { sTagDown |= 2; }
+    else { sTagDown &= ~2; }
+    Port_SettingSave("tag_flat", on != 0);
 }
 int Port_TagKiLess(void) {
     return gPortTagLiteOn || Port_TagDown(4);
@@ -1719,6 +1736,9 @@ static uint32_t blend_key(uint64_t alpha, int abe) {
     if (!abe) {
         return 0;
     }
+    if (((alpha & 0xFF) == 0x64 || (alpha & 0xFF) == 0xA8) && ((alpha >> 32) & 0xFF) == 0x80) {
+        return 0;
+    }
     for (i = 0; i < 2; i++) {
         int c = (A == i) - (B == i), one = D == i;
         k[i] = c == 0 ? one : c > 0 ? (one ? 5 : 2) : (one ? 4 : 3);
@@ -2791,6 +2811,92 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
     gsDraws[gsDrawCount++] = d;
 }
 
+/* Build a Vu0Uniform block from VU0 constants and GS context state. */
+static void vu0_fill_uniform(Vu0Uniform *u, int layer, int ctx, int target, const float *consts) {
+    memset(u, 0, sizeof(*u));
+    memcpy(u->boneA, &consts[0], 64);
+    memcpy(u->boneB, &consts[16], 64);
+    memcpy(u->pivotA, &consts[32], 16);
+    memcpy(u->pivotB, &consts[36], 16);
+    memcpy(u->screen, &consts[56], 64);
+    u->light[0] = consts[40]; u->light[1] = consts[44]; u->light[2] = consts[48]; u->light[3] = consts[52];
+    memcpy(u->color0, &consts[88], 16);
+    memcpy(u->color1, &consts[92], 16);
+    if (layer == 1 && Port_TagDown(8)) { u->color1[3] *= 0.7f; } /* (a softer toon layer) */
+    u->misc[0] = (float)(gGs.xyoffset[ctx] & 0xFFFF) / 16.0f;
+    u->misc[1] = (float)((gGs.xyoffset[ctx] >> 32) & 0xFFFF) / 16.0f;
+    u->misc[2] = ((gGs.zbuf[ctx] >> 24) & 15) == 0 ? 4294967295.0f : ((gGs.zbuf[ctx] >> 24) & 15) == 1 ? 16777215.0f : 65535.0f;
+    if (depth_frac()) { u->misc[2] = -u->misc[2]; }
+    u->misc[3] = (float)layer;
+    u->light2[0] = consts[41]; u->light2[1] = consts[45]; u->light2[2] = consts[49]; u->light2[3] = consts[53];
+    u->target[0] = lowres_now(target) ? (float)SCALE : 1.0f; /* (a work buffer at the PS2's resolution: target_lowres) */
+}
+
+/* Convert a VU0 triangle strip into indexed triangles stored once in gsVuVerts / gsVuIdx. */
+static void vu0_emit_geom(int layer, const float *vertices, uint32_t count, uint32_t *outFirst, uint32_t *outIdxCount) {
+    uint32_t first = gsVuIdxCount, i, k;
+    for (i = 0; i + 2 < count; i++) { /* strip -> triangles */
+        if (layer == 4) { /* debris: a flagged vertex does not complete a triangle */
+            uint32_t flag;
+            memcpy(&flag, &vertices[(i + 2) * 12 + 3], 4);
+            if (flag & 0xFFFF) {
+                continue;
+            }
+        }
+        for (k = 0; k < 3; k++) {
+            gsVuIdx[gsVuIdxCount++] = gsVuVertCount + i + k;
+        }
+    }
+    *outFirst = first;
+    *outIdxCount = gsVuIdxCount - first;
+    memcpy(&gsVuVerts[gsVuVertCount * 12], vertices, count * 48);
+    gsVuVertCount += count;
+}
+
+/* Append an optional script-mod rim light pass following a fighter's shading layer. */
+static void vu0_push_rim(const GsDraw *d, int ctx, Vu0Uniform u) {
+    if (Mods_Look()->rim > 0 && gsTargets[d->target].fbp == (uint32_t)gGsMainFbp &&
+        gsDrawCount < MAX_DRAWS && gsVuUniCount < MAX_VU_UNIFORMS) {
+        const ModsLook *lk = Mods_Look();
+        GsDraw r = *d;
+        uint64_t alpha = gGs.alpha[ctx], prim = gGs.prim, zbuf = gGs.zbuf[ctx];
+        gGs.alpha[ctx] = (alpha & ~0xFFull) | 0x48; /* Cs * As + Cd */
+        gGs.prim = prim | (1ull << 6);              /* (blending on) */
+        gGs.zbuf[ctx] = zbuf | (1ull << 32);        /* (depth not written) */
+        r.pipeline = pipeline_get(ctx, 0, 1, 0);
+        gGs.alpha[ctx] = alpha;
+        gGs.prim = prim;
+        gGs.zbuf[ctx] = zbuf;
+        r.tex = gsWhite;
+        r.mode[0] = 0; /* untextured: the colour the shader gives */
+        r.mode[3] = 0; /* no alpha test */
+        r.misc[1] = 0.0f;
+        u.misc[3] = 6.0f;
+        u.light2[0] = (float)(lk->rim_color >> 24 & 0xFF);
+        u.light2[1] = (float)(lk->rim_color >> 16 & 0xFF);
+        u.light2[2] = (float)(lk->rim_color >> 8 & 0xFF);
+        u.light2[3] = lk->rim / 100.0f * 1.4f;
+        r.uniform = (int)gsVuUniCount;
+        gsVuUni[gsVuUniCount++] = u;
+        gsDraws[gsDrawCount++] = r;
+    }
+}
+
+/* Push a single VU0 draw, coalescing with the previous draw when state and uniform match. */
+static void vu0_push_single(GsDraw *d, const Vu0Uniform *u) {
+    GsDraw *last = gsDrawCount ? &gsDraws[gsDrawCount - 1] : NULL;
+    gsTargets[d->target].draws++;
+    gsTargets[d->target].gen = gGsPageGen[gsTargets[d->target].fbp & 511];
+    if (last != NULL && last->first + last->count == d->first &&
+        same_state(last, d) && memcmp(&gsVuUni[last->uniform], u, sizeof(*u)) == 0) {
+        last->count += d->count;
+        return;
+    }
+    d->uniform = (int)gsVuUniCount;
+    gsVuUni[gsVuUniCount++] = *u;
+    gsDraws[gsDrawCount++] = *d;
+}
+
 /* Vertex program 0 as a shader: one strip of the fighters' models (see shaders/vu0.vert and gs_vu1.c). The strip
    becomes a triangle list of the program's own 48-byte vertices; the constants go into a uniform block. */
 void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -2798,9 +2904,8 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
         return;
     }
     Vu0Uniform u;
-    GsDraw d, *last;
+    GsDraw d;
     float us, vs;
-    uint32_t i, k;
 
     if (count < 3 || gsVuVertCount + count > MAX_VU_VERTS || gsVuIdxCount + (count - 2) * 3 > MAX_VU_IDX || gsDrawCount == MAX_DRAWS ||
         gsVuUniCount == MAX_VU_UNIFORMS) {
@@ -2824,76 +2929,119 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
         d.pipeline = pipeline_get(ctx, 0, 1, 1);
     }
     date_snapshot(&d);
-    memcpy(u.boneA, &consts[0], 64);
-    memcpy(u.boneB, &consts[16], 64);
-    memcpy(u.pivotA, &consts[32], 16);
-    memcpy(u.pivotB, &consts[36], 16);
-    memcpy(u.screen, &consts[56], 64);
-    u.light[0] = consts[40]; u.light[1] = consts[44]; u.light[2] = consts[48]; u.light[3] = consts[52];
-    memcpy(u.color0, &consts[88], 16);
-    memcpy(u.color1, &consts[92], 16);
-    if (layer == 1 && Port_TagDown(8)) { u.color1[3] *= 0.7f; } /* (a softer toon layer) */
-    u.misc[0] = (float)(gGs.xyoffset[ctx] & 0xFFFF) / 16.0f;
-    u.misc[1] = (float)((gGs.xyoffset[ctx] >> 32) & 0xFFFF) / 16.0f;
-    u.misc[2] = ((gGs.zbuf[ctx] >> 24) & 15) == 0 ? 4294967295.0f : ((gGs.zbuf[ctx] >> 24) & 15) == 1 ? 16777215.0f : 65535.0f;
-    if (depth_frac()) { u.misc[2] = -u.misc[2]; }
-    u.misc[3] = (float)layer;
-    u.light2[0] = consts[41]; u.light2[1] = consts[45]; u.light2[2] = consts[49]; u.light2[3] = consts[53];
+    vu0_fill_uniform(&u, layer, ctx, d.target, consts);
     d.vu = 1;
-    d.first = gsVuIdxCount;
-    for (i = 0; i + 2 < count; i++) { /* strip -> triangles */
-        if (layer == 4) { /* debris: a flagged vertex does not complete a triangle */
-            uint32_t flag;
-            memcpy(&flag, &vertices[(i + 2) * 12 + 3], 4);
-            if (flag & 0xFFFF) {
-                continue;
-            }
-        }
-        for (k = 0; k < 3; k++) {
-            gsVuIdx[gsVuIdxCount++] = gsVuVertCount + i + k;
-        }
+    vu0_emit_geom(layer, vertices, count, &d.first, &d.count);
+    vu0_push_single(&d, &u);
+    if (layer == 1) {
+        vu0_push_rim(&d, ctx, u);
     }
-    d.count = gsVuIdxCount - d.first;
-    memcpy(&gsVuVerts[gsVuVertCount * 12], vertices, count * 48);
-    gsVuVertCount += count;
-    gsTargets[d.target].draws++;
-    gsTargets[d.target].gen = gGsPageGen[gsTargets[d.target].fbp & 511];
-    u.target[0] = lowres_now(d.target) ? (float)SCALE : 1.0f; /* (a work buffer at the PS2's resolution: target_lowres) */
-    last = gsDrawCount ? &gsDraws[gsDrawCount - 1] : NULL;
-    if (last != NULL && same_state(last, &d) && memcmp(&gsVuUni[last->uniform], &u, sizeof(u)) == 0) {
-        last->count += d.count;
+}
+
+/* Emit a fighter strip's layer-0 and layer-1 draws sharing one vertex/index span and coalescing sequential pairs. */
+void GsGpu_DrawVu0Pair(const void *pkt0, uint64_t prim0, int ctx0,
+                       const void *pkt1, uint64_t prim1, int ctx1,
+                       int layer1, const float *vertices, uint32_t count, const float *consts) {
+    Vu0Uniform u0, u1;
+    GsDraw d0, d1;
+    float us, vs;
+    int ok0, ok1, zwrite0, opaque0, ztst0, ztst1 = 1;
+    uint32_t first, idxCount;
+
+    Gs_Gif(pkt0, 2);
+    Gs_RegWrite(0, prim0);
+    if (GS_NO_PICTURE || count < 3 ||
+        gsVuVertCount + count > MAX_VU_VERTS || gsVuIdxCount + (count - 2) * 3 > MAX_VU_IDX ||
+        gsDrawCount + 3 > MAX_DRAWS || gsVuUniCount + 3 > MAX_VU_UNIFORMS) {
+        Gs_Gif(pkt1, 2);
+        Gs_RegWrite(0, prim1);
         return;
     }
-    d.uniform = (int)gsVuUniCount;
-    gsVuUni[gsVuUniCount++] = u;
-    gsDraws[gsDrawCount++] = d;
-    /* A script mod's rim light (bt3.look): after a fighter's shading layer, in the picture itself, the same triangles
-       again (layer 6 of shaders/vu0.vert): light added along the edges of the silhouette, more on the side facing
-       the light, nothing written to depth. */
-    if (Mods_Look()->rim > 0 && layer == 1 && gsTargets[d.target].fbp == (uint32_t)gGsMainFbp && gsDrawCount < MAX_DRAWS &&
-        gsVuUniCount < MAX_VU_UNIFORMS) {
-        const ModsLook *lk = Mods_Look();
-        GsDraw r = d;
-        uint64_t alpha = gGs.alpha[ctx], prim = gGs.prim, zbuf = gGs.zbuf[ctx];
-        gGs.alpha[ctx] = (alpha & ~0xFFull) | 0x48; /* Cs * As + Cd */
-        gGs.prim = prim | (1ull << 6);              /* (blending on) */
-        gGs.zbuf[ctx] = zbuf | (1ull << 32);        /* (depth not written) */
-        r.pipeline = pipeline_get(ctx, 0, 1, 0);
-        gGs.alpha[ctx] = alpha;
-        gGs.prim = prim;
-        gGs.zbuf[ctx] = zbuf;
-        r.tex = gsWhite;
-        r.mode[0] = 0; /* untextured: the colour the shader gives */
-        r.mode[3] = 0; /* no alpha test */
-        r.misc[1] = 0.0f;
-        u.misc[3] = 6.0f;
-        u.light2[0] = (float)(lk->rim_color >> 24 & 0xFF);
-        u.light2[1] = (float)(lk->rim_color >> 16 & 0xFF);
-        u.light2[2] = (float)(lk->rim_color >> 8 & 0xFF);
-        u.light2[3] = lk->rim / 100.0f * 1.4f;
-        r.uniform = (int)gsVuUniCount;
-        gsVuUni[gsVuUniCount++] = u;
-        gsDraws[gsDrawCount++] = r;
+
+    sToonWanted = 0;
+    ok0 = draw_state(ctx0, 0, 0, 1, &d0, &us, &vs);
+    zwrite0 = !((gGs.zbuf[ctx0] >> 32) & 1);
+    opaque0 = (blend_key(gGs.alpha[ctx0], (int)((gGs.prim >> 6) & 1)) == 0);
+    ztst0 = ((gGs.test[ctx0] >> 16) & 1) ? (int)((gGs.test[ctx0] >> 17) & 3) : 1;
+    if (ok0) {
+        vu0_fill_uniform(&u0, 0, ctx0, d0.target, consts);
+    }
+
+    Gs_Gif(pkt1, 2);
+    Gs_RegWrite(0, prim1);
+    sToonWanted = (layer1 == 1);
+    ok1 = draw_state(ctx1, 0, 0, 1, &d1, &us, &vs);
+    sToonWanted = 0;
+    ztst1 = ((gGs.test[ctx1] >> 16) & 1) ? (int)((gGs.test[ctx1] >> 17) & 3) : 1;
+    if (ok1) {
+        vu0_fill_uniform(&u1, layer1, ctx1, d1.target, consts);
+    }
+    if (!ok0 && !ok1) {
+        return;
+    }
+
+    vu0_emit_geom(0, vertices, count, &first, &idxCount);
+
+    if (ok0 && ok1 && Mods_Look()->rim <= 0 && d0.target == d1.target &&
+        d0.misc[1] == 0.0f && d1.misc[1] == 0.0f &&
+        d0.mode[3] == 0 && d1.mode[3] == 0 &&
+        zwrite0 && opaque0 && ztst0 >= 2 && ztst1 == 2) {
+        d0.vu = 1; d0.first = first; d0.count = idxCount;
+        d1.vu = 1; d1.first = first; d1.count = idxCount;
+        gsTargets[d0.target].draws++;
+        gsTargets[d0.target].gen = gGsPageGen[gsTargets[d0.target].fbp & 511];
+        gsTargets[d1.target].draws++;
+        gsTargets[d1.target].gen = gGsPageGen[gsTargets[d1.target].fbp & 511];
+        if (gsDrawCount >= 2) {
+            GsDraw *p0 = &gsDraws[gsDrawCount - 2];
+            GsDraw *p1 = &gsDraws[gsDrawCount - 1];
+            if (p0->vu == 1 && p1->vu == 1 &&
+                p0->first == p1->first && p0->count == p1->count && p0->first + p0->count == first &&
+                same_state(p0, &d0) && same_state(p1, &d1) &&
+                memcmp(&gsVuUni[p0->uniform], &u0, sizeof(u0)) == 0 &&
+                memcmp(&gsVuUni[p1->uniform], &u1, sizeof(u1)) == 0) {
+                p0->count += idxCount;
+                p1->count += idxCount;
+                return;
+            }
+        }
+        d0.uniform = (int)gsVuUniCount;
+        gsVuUni[gsVuUniCount++] = u0;
+        gsDraws[gsDrawCount++] = d0;
+        d1.uniform = (int)gsVuUniCount;
+        gsVuUni[gsVuUniCount++] = u1;
+        gsDraws[gsDrawCount++] = d1;
+        return;
+    }
+
+    if (ok0) {
+        date_snapshot(&d0);
+        d0.vu = 1; d0.first = first; d0.count = idxCount;
+        if (!ok1) {
+            vu0_push_single(&d0, &u0);
+        } else {
+            gsTargets[d0.target].draws++;
+            gsTargets[d0.target].gen = gGsPageGen[gsTargets[d0.target].fbp & 511];
+            d0.uniform = (int)gsVuUniCount;
+            gsVuUni[gsVuUniCount++] = u0;
+            gsDraws[gsDrawCount++] = d0;
+        }
+    }
+    if (ok1) {
+        date_snapshot(&d1);
+        d1.vu = 1; d1.first = first; d1.count = idxCount;
+        if (!ok0) {
+            vu0_push_single(&d1, &u1);
+        } else {
+            gsTargets[d1.target].draws++;
+            gsTargets[d1.target].gen = gGsPageGen[gsTargets[d1.target].fbp & 511];
+            d1.uniform = (int)gsVuUniCount;
+            gsVuUni[gsVuUniCount++] = u1;
+            gsDraws[gsDrawCount++] = d1;
+        }
+        if (layer1 == 1) {
+            vu0_push_rim(&d1, ctx1, u1);
+        }
     }
 }
 
@@ -3514,7 +3662,11 @@ int GsGpu_Init(void) {
     MenuText_SetBattleFontId(Port_Setting("battle_font_id", 0));
     MenuText_SetSharedFontId(Port_Setting("text_font_id", 0));
     gGsAstcOn = getenv("BT3_ASTC") != NULL ? atoi(getenv("BT3_ASTC")) != 0 : Port_Setting("astc", 0) != 0;
+#ifdef __EMSCRIPTEN__
+    gGsFragDepth = getenv("BT3_FRAG_DEPTH") != NULL ? atoi(getenv("BT3_FRAG_DEPTH")) != 0 : Port_Setting("frag_depth", 0) != 0;
+#else
     gGsFragDepth = getenv("BT3_FRAG_DEPTH") != NULL ? atoi(getenv("BT3_FRAG_DEPTH")) != 0 : Port_Setting("frag_depth", 1) != 0;
+#endif
     sTexPackOn = Port_Setting("texture_pack", 1) != 0;
     sSmooth2d = getenv("BT3_2D_SMOOTH") != NULL ? atoi(getenv("BT3_2D_SMOOTH")) != 0 : Port_Setting("smooth_2d", 1) != 0;
     gPortMusicPercent = Port_Setting("music", 100);

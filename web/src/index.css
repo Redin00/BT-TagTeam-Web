@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Kanit Display';
+  src: url('/build/web/fonts/kanit/Kanit-ExtraBoldItalic.ttf') format('truetype');
+  font-weight: 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Fira Tactical';
+  src: url('/build/web/fonts/fira/FiraSansCondensed-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    --bg-canvas: #0B0D12;
+    --bg-panel: #131722;
+    --bg-elevated: #1A202E;
+    --bg-border: #262E3F;
+    --accent-amber: #F59E0B;
+    --accent-cyan: #0EA5E9;
+    --accent-emerald: #10B981;
+    --accent-crimson: #EF4444;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100dvh;
+    background-color: var(--bg-canvas);
+    color: #F1F4F9;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: 'Kanit Display', 'Fira Tactical', system-ui, sans-serif;
+}
+
+.font-tactical {
+  font-family: 'Fira Tactical', system-ui, sans-serif;
+}
+
+/* Subtle tactical grid pattern — flat matte surface */
+.bg-tactical-grid {
+  background-color: #0B0D12;
+  background-image:
+    linear-gradient(to right, rgba(38, 46, 63, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(38, 46, 63, 0.24) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Force true monitor fill inside fullscreen across Chromium/Firefox/WebKit */
+:fullscreen,
+:-webkit-full-screen {
+  width: 100vw !important;
+  height: 100dvh !important;
+  background-color: #000 !important;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0B0D12;
+}
+::-webkit-scrollbar-thumb {
+  background: #262E3F;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #38445D;
+}
+
+input[type='range'].bt3-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: #262E3F;
+  outline: none;
+}
+
+input[type='range'].bt3-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #F59E0B;
+  border: 2px solid #0B0D12;
+  cursor: pointer;
+}
+
+input[type='range'].bt3-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #F59E0B;
+  border: 2px solid #0B0D12;
+  cursor: pointer;
+}

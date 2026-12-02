@@ -111,6 +111,7 @@ static void finish_room(void);
 static void coordinator(void);
 static void send_packet(Peer *,int,const void *,unsigned);
 static void peer_lost(Peer *p,const char *why);
+static void reset_idle_timers(void);
 static unsigned practiceEnd;
 static TlRoom partyRoom;
 static int practiceMenu,practiceChoice;
@@ -182,8 +183,8 @@ extern unsigned gPortPaceShiftNs;
 static unsigned clockSlowed; /* (for the log; per match) */
 static int choose_delay(void) {
     int i,rtt=-1,d;const char *e=getenv("BT3_TAG_DELAY");
-    if(e)return SDL_clamp(atoi(e),DELAY,ROLLBACK-1);
-    if(config.practice || role<0 || role>=TN_PLAYERS)return DELAY;
+    if(e)return SDL_clamp(atoi(e),DELAY,ROLLBACK>DELAY?ROLLBACK-1:8);
+    if(config.practice || role<0 || role>=TN_PLAYERS)return ROLLBACK==0?3:DELAY;
     if(host) {
         /* (the host's input reaches a guest in half a round trip.) With two guests or more, the slowest one no longer
            sets it: the host's controls were late for all because of one bad connection, when only that guest's copy
@@ -196,8 +197,9 @@ static int choose_delay(void) {
         if(rtt>=0)rtt/=2;
     }
     else if(peers[0].hello && peers[0].ping>=0)rtt=peers[0].ping*3/4; /* (another guest's comes through the host) */
-    if(rtt<0)return DELAY;
+    if(rtt<0)return ROLLBACK==0?3:DELAY;
     d=(rtt+8)*60/1000;                           /* one-way time in blanks, rounded */
+    if(ROLLBACK==0)return SDL_clamp(d+2,3,8);
     return SDL_clamp(d,DELAY,6);
 }
 /* The same during a real match, every 2 s: a ping that rises after the start made this player's inputs arrive late at
@@ -217,7 +219,7 @@ static void adapt_delay(void) {
         /* (the blank the wait skips repeats the last input: the stream has no holes) */
         while(have[role]<frame+localDelay && have[role]>0){memcpy(pad,inputs[role][(have[role]-1)%RING],PAD);input_take(role,have[role],pad);}
         fprintf(stderr,"tagnet: input delay %d blanks at frame %u\n",localDelay,frame);
-    } else if(want<=localDelay-2 && localDelay>DELAY) {
+    } else if(want<=localDelay-2 && localDelay>(ROLLBACK==0?3:DELAY)) {
         localDelay--; /* (the next input is for a blank already covered: it is left out once) */
         fprintf(stderr,"tagnet: input delay %d blanks at frame %u\n",localDelay,frame);
     }
@@ -1383,6 +1385,38 @@ static int online_code(const char *a) {
 }
 static void begin_socket(int r,const char *address,int port) {
     struct sockaddr_in addr;tn_socket fd;int i,on=1;
+#ifdef __EMSCRIPTEN__
+    (void)addr; (void)fd; (void)on; (void)port;
+    if(r<0 || r>2)return;
+    for(i=0;i<PEERS;i++)close_peer(&peers[i]);
+    if(listener!=TN_BAD){closesocket(listener);listener=TN_BAD;}
+    TagLink_Stop();
+    host=r==0;role=host?0:TN_OBSERVER;memset(ready,0,sizeof(ready));phase=2;lastPeerState=-1;roomSpectators=roomMask=0;
+    lateJoining=0;localJoinAt=0;replayTarget=0;
+    config.party=TagNet_IsParty();config.practice=config.party;config.mode=TL_TEAM;config.preset=0;config.heal=2;
+    memset(&tournament,0,sizeof(tournament));pendingSkip=0;
+    if(host){for(i=0;i<TN_FIGHTERS;i++)config.owner[i]=-1;config.owner[0]=0;if(quickOn)config.size[0]=config.size[1]=2;config.revision++;
+        readyFloor=config.revision;
+        if(config.party){
+            memset(&partyRoom,0,sizeof(partyRoom));partyRoom.revision=partyRoom.generation=1;partyRoom.members[0].present=1;
+            for(i=0;i<TL_MEMBERS;i++){partyRoom.members[i].loadout.chara=0;partyRoom.members[i].generation=1;}
+            config.lobby=partyRoom;
+        }
+        { extern const char *Port_NetNameGet(void); TagLink_Host(Port_NetNameGet(),PROTOCOL); }
+        say("Room open. Invite players or spectators.");
+        if(getenv("BT3_TAG_TEST_HOST_SPECTATOR"))TagNet_SwitchRole(0,-1);
+    } else {
+        extern const char *Port_NetNameGet(void);
+        int slot;
+        if(!online_code(address)){phase=1;say("Enter the 6-digit online room code.");return;}
+        slot=TagLink_Join(address,Port_NetNameGet(),PROTOCOL,r==2);
+        if(slot<0){phase=1;say("Could not start the online connection.");return;}
+        peers[0].fd=(tn_socket)(TN_LINK|slot);peers[0].last=SDL_GetTicks();peers[0].connecting=1;
+        {unsigned char h[36];put32(h,MAGIC);put32(h+4,PROTOCOL);put32(h+8,config.disc);put32(h+12,(unsigned)(identity>>32));put32(h+16,(unsigned)identity);put32(h+20,r);put32(h+24,(unsigned)(dataIdentity>>32));put32(h+28,(unsigned)dataIdentity);put32(h+32,TagNet_IsParty());send_packet(&peers[0],TN_HELLO,h,36);}
+        say("Joining the online room...");
+    }
+    return;
+#else
     if(r<0 || r>2 || port<1024 || port>65535)return;
     for(i=0;i<PEERS;i++)close_peer(&peers[i]);
     if(listener!=TN_BAD){closesocket(listener);listener=TN_BAD;}
@@ -1431,6 +1465,7 @@ static void begin_socket(int r,const char *address,int port) {
         {unsigned char h[36];put32(h,MAGIC);put32(h+4,PROTOCOL);put32(h+8,config.disc);put32(h+12,(unsigned)(identity>>32));put32(h+16,(unsigned)identity);put32(h+20,r);put32(h+24,(unsigned)(dataIdentity>>32));put32(h+28,(unsigned)dataIdentity);put32(h+32,TagNet_IsParty());send_packet(&peers[0],TN_HELLO,h,36);}
         say("Connecting to the host...");
     }
+#endif
 }
 static void commands(void) {
     int start,edit,r,port,rd,leave,sw,fighter,mode,practice,post;char address[128];TagNetConfig c;
@@ -1533,7 +1568,7 @@ int TagNet_Room(void) {
     if(getenv("BT3_TAG_SAVE_CHECK") && !checkingSave){offlineSaveHash=TagOnline_SaveFingerprint();checkingSave=1;}
     TagOnline_SaveScope(1);
     hostMenu=0;nativeMenu=1;TagOnlineMenu_Open();
-    aborted=0;
+    aborted=0;resim=0;gPortResim=0;
     if(abortFinish){abortFinish=0;battleWinner=-1;if(host && phase==2)finish_room();}
     if(!roomInitialized) {
 #ifdef _WIN32
@@ -1585,7 +1620,7 @@ int TagNet_Room(void) {
     if(!Port_RollCan())failed("Rollback state files are missing. Rebuild or restore the complete native build.");
     while(phase!=3) {
         commands();pump();
-        aborted=0; /* (no battle runs here: a stop that arrives now, this copy having given up by itself, has nothing to end) */
+        aborted=0;resim=0;gPortResim=0; /* (no battle runs here: a stop that arrives now, this copy having given up by itself, has nothing to end) */
         if(host && phase==2) { /* (the host's speed setting changed in the lobby: the room follows) */
             extern int Port_GameSpeed(void);int speed=Port_GameSpeed();
             if(config.speed!=speed){TagNetConfig c=config;c.speed=speed;apply_edit(&c);}
@@ -1722,6 +1757,7 @@ void TagNet_Loaded(void) {
            newcomer loads them for the first time. Start the simulation from
            the agreed RNG seed after both paths have completed. */
         extern void TagOnline_Seed(void);TagOnline_Seed();
+        reset_idle_timers();
         phase=4;say("Match started.");publish();
     }
 }
@@ -2034,6 +2070,12 @@ static unsigned char qPad[TN_PLAYERS][RING][PAD],lastC[TN_PLAYERS][PAD];
 static int slackCur[TN_PLAYERS],slackPrev[TN_PLAYERS];static unsigned slackWindow;
 static unsigned fastAck[PEERS][TN_PLAYERS];
 static Uint64 arbLastIn[TN_PLAYERS];
+static void reset_idle_timers(void) {
+    Uint64 now=SDL_GetTicks();
+    int k;
+    for(k=0;k<TN_PLAYERS;k++)arbLastIn[k]=now;
+    for(k=0;k<PEERS;k++)if(peers[k].fd!=TN_BAD)peers[k].last=now;
+}
 static unsigned arbStat[TN_PLAYERS][8],arbMute[TN_PLAYERS]; /* on time, shifted, frames shifted, late repeats left out, gap fills, deadline fills, largest shift */
 static int arb_on(void) {
     if(arbEnv<0) {
@@ -2109,7 +2151,7 @@ static void arb_adapt(void) {
     if(s<0) {
         localDelay=SDL_min(localDelay+SDL_min(-s,4),arbMaxDelay);arbHighChecks=0;arbCool=frame+130;arbRaiseAt=frame;
         fprintf(stderr,"tagnet: input delay %d blanks at frame %u (slack %d)\n",localDelay,frame,s);
-    } else if(s>=2 && localDelay>DELAY && frame>=arbRaiseAt+180) {
+    } else if(s>=2 && localDelay>(ROLLBACK==0?4:DELAY) && frame>=arbRaiseAt+180) {
         if(++arbHighChecks>=2){arbHighChecks=0;localDelay--;arbCool=frame+60;fprintf(stderr,"tagnet: input delay %d blanks at frame %u (slack %d)\n",localDelay,frame,s);}
     } else arbHighChecks=0;
 }
@@ -2146,9 +2188,14 @@ static int arb_first_delay(void) {
     int rtt=-1,d;
     if(peers[0].fd!=TN_BAD && IS_LINK(peers[0].fd))rtt=TagLink_RttMs(LINK_SLOT(peers[0].fd));
     if(rtt<0 && peers[0].ping>0)rtt=peers[0].ping;
-    if(rtt<0)return DELAY;
-    d=(rtt*60+999)/1000-2;
-    d=SDL_clamp(d,DELAY,SDL_min(arbMaxDelay,12));
+    if(rtt<0)return ROLLBACK==0?4:DELAY;
+    if(ROLLBACK==0) {
+        d=(rtt*60+999)/1000+2;
+        d=SDL_clamp(d,4,SDL_min(arbMaxDelay,12));
+    } else {
+        d=(rtt*60+999)/1000-2;
+        d=SDL_clamp(d,DELAY,SDL_min(arbMaxDelay,12));
+    }
     fprintf(stderr,"tagnet: first input delay %d blanks (round trip %d ms)\n",d,rtt);
     return d;
 }
@@ -2341,6 +2388,7 @@ void TagNet_Tick(unsigned blank) {
     if(!TagNet_Active())return;
     if(!loaded || !go){commands();pump();publish();Gs_HoldFrame();return;}
     if(!begun){begun=1;baseBlank=blank;checked=0;
+        reset_idle_timers();
         /* (the rollback saves of the match before are of no use now: gs/state.c Port_RollForget) */
         {extern void Port_RollForget(void);Port_RollForget();}}
     frame=blank-baseBlank;
@@ -2450,7 +2498,7 @@ void TagNet_Tick(unsigned blank) {
         if(lateJoining && frame>=replayReported+64) {
             unsigned char b[8];put32(b,roundId);put32(b+4,frame);send_packet(&peers[0],TN_REPLAY_PROGRESS,b,8);replayReported=frame;
         }
-        if(role<TN_PLAYERS) {
+        if(role<TN_PLAYERS && ROLLBACK>0) {
             for(t=checked;t<limit && inputs_match(t);t++){}
             sim_final_range(checked,t);checked=t;
             if(t<limit){live=frame;resim=1;gPortResim=1;SDL_LockSpinlock(&uiLock);status.rollbacks++;SDL_UnlockSpinlock(&uiLock);{int q_;for(q_=0;q_<TN_PLAYERS;q_++)if((input_mask()&(1u<<q_)) && usedStamp[t%RING]==t && memcmp(used[q_][t%RING],inputs[q_][t%RING],PAD))sim_rb_cause(q_);}Port_RollBack((int)(frame-t));}
@@ -2490,7 +2538,7 @@ void TagNet_Finished(void) {
     wait_over();
     if(phase==5 || aborted)return;
     record_history(confirmed());
-    if(role<TN_PLAYERS)for(t=checked;t<frame;t++)if(!inputs_match(t)) {
+    if(role<TN_PLAYERS && ROLLBACK>0)for(t=checked;t<frame;t++)if(!inputs_match(t)) {
         live=frame;resim=1;gPortResim=1;Port_RollBack((int)(frame-t+1));
     }
     if(!host)send_packet(&peers[0],TN_FINISHED,packet,4);
@@ -2515,7 +2563,7 @@ void TagNet_Finished(void) {
 }
 static void finish_room(void) {
     int i;
-    if(phase!=5){phase=2;memset(ready,0,sizeof(ready));
+    if(phase!=5){phase=2;resim=0;gPortResim=0;memset(ready,0,sizeof(ready));
         if(host && config.party) {
             TagNetConfig c=config;
             if(!c.practice && c.mode==TL_TOURNAMENT && tournament.active==1 && battleWinner>=0) {
@@ -2603,7 +2651,10 @@ void TagNet_OnlineInfo(unsigned codeOut,unsigned lineOut,int size) {
    of its own, or a phone a little slower than the host's): its blanks run without picture, sound or waiting for the
    screen (TagNet_Resim: as a re-run) until it is back */
 int TagNet_CatchUp(void) {
+    unsigned margin;
     if(!arb_guest() || phase!=4 || !begun || resim)return 0;
-    if(frame+ROLLBACK<confirmed())return 1;
+    margin=ROLLBACK>0?(unsigned)ROLLBACK:8u;
+    if((unsigned)localDelay+4u>margin)margin=(unsigned)localDelay+4u;
+    if(frame+margin<confirmed())return 1;
     return 0;
 }

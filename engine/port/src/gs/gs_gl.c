@@ -68,8 +68,6 @@ typedef void GLvoid; typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr; t
     X(glGetError, GLenum, (void), ()) \
     X(glEnable, void, (GLenum), (GLenum)) \
     X(glDisable, void, (GLenum), (GLenum)) \
-    X(glEnablei, void, (GLenum, GLuint), (GLenum, GLuint)) \
-    X(glDisablei, void, (GLenum, GLuint), (GLenum, GLuint)) \
     X(glViewport, void, (GLint, GLint, GLsizei, GLsizei), (GLint, GLint, GLsizei, GLsizei)) \
     X(glScissor, void, (GLint, GLint, GLsizei, GLsizei), (GLint, GLint, GLsizei, GLsizei)) \
     X(glClearColor, void, (GLfloat, GLfloat, GLfloat, GLfloat), (GLfloat, GLfloat, GLfloat, GLfloat)) \
@@ -82,7 +80,6 @@ typedef void GLvoid; typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr; t
     X(glBlendFuncSeparate, void, (GLenum, GLenum, GLenum, GLenum), (GLenum, GLenum, GLenum, GLenum)) \
     X(glBlendEquationSeparate, void, (GLenum, GLenum), (GLenum, GLenum)) \
     X(glBlendColor, void, (GLfloat, GLfloat, GLfloat, GLfloat), (GLfloat, GLfloat, GLfloat, GLfloat)) \
-    X(glColorMaski, void, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean), (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(glColorMask, void, (GLboolean, GLboolean, GLboolean, GLboolean), (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(glDepthFunc, void, (GLenum), (GLenum)) \
     X(glStencilFunc, void, (GLenum, GLint, GLuint), (GLenum, GLint, GLuint)) \
@@ -110,8 +107,6 @@ typedef void GLvoid; typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr; t
     X(glUniformBlockBinding, void, (GLuint, GLuint, GLuint), (GLuint, GLuint, GLuint)) \
     X(glBindBufferBase, void, (GLenum, GLuint, GLuint), (GLenum, GLuint, GLuint)) \
     X(glBindBufferRange, void, (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr), (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr)) \
-    X(glMapBufferRange, void *, (GLenum, GLintptr, GLsizeiptr, GLbitfield), (GLenum, GLintptr, GLsizeiptr, GLbitfield)) \
-    X(glUnmapBuffer, GLboolean, (GLenum), (GLenum)) \
     X(glGenBuffers, void, (GLsizei, GLuint *), (GLsizei, GLuint *)) \
     X(glBindBuffer, void, (GLenum, GLuint), (GLenum, GLuint)) \
     X(glBufferData, void, (GLenum, GLsizeiptr, const void *, GLenum), (GLenum, GLsizeiptr, const void *, GLenum)) \
@@ -143,9 +138,26 @@ typedef void GLvoid; typedef ptrdiff_t GLsizeiptr; typedef ptrdiff_t GLintptr; t
     X(glBlitFramebuffer, void, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum), (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) \
     X(glReadPixels, void, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *), (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))
 
+#define GL_FUNCS_OPT(X) \
+    X(glEnablei, void, (GLenum, GLuint), (GLenum, GLuint)) \
+    X(glDisablei, void, (GLenum, GLuint), (GLenum, GLuint)) \
+    X(glColorMaski, void, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean), (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
+    X(glMapBufferRange, void *, (GLenum, GLintptr, GLsizeiptr, GLbitfield), (GLenum, GLintptr, GLsizeiptr, GLbitfield)) \
+    X(glUnmapBuffer, GLboolean, (GLenum), (GLenum))
+
+#ifdef __EMSCRIPTEN__
+#define GL_EXT_DECL(name, ret, args, callargs) extern ret name args;
+GL_FUNCS(GL_EXT_DECL)
+#undef GL_EXT_DECL
+#define GL_DECL(name, ret, args, callargs) static ret (*name) args;
+GL_FUNCS_OPT(GL_DECL)
+#undef GL_DECL
+#else
 #define GL_DECL(name, ret, args, callargs) static ret (*name) args;
 GL_FUNCS(GL_DECL)
+GL_FUNCS_OPT(GL_DECL)
 #undef GL_DECL
+#endif
 
 #define GL_FALSE 0
 #define GL_TRUE 1
@@ -244,21 +256,19 @@ static int sHasClipControl;
 
 static int load_gl(void) {
 #ifdef __EMSCRIPTEN__
-#define LOAD(name, ret, args, callargs) \
-    name = (ret (*) args)SDL_GL_GetProcAddress(#name); \
-    if (!name && strcmp(#name, "glEnablei") != 0 && strcmp(#name, "glDisablei") != 0 && \
-        strcmp(#name, "glColorMaski") != 0 && strcmp(#name, "glMapBufferRange") != 0 && \
-        strcmp(#name, "glUnmapBuffer") != 0) { \
-        fprintf(stderr, "bt3: gl: missing GL entry point %s\n", #name); return 0; \
-    }
+    glEnablei = (void (*)(GLenum, GLuint))SDL_GL_GetProcAddress("glEnablei");
+    glDisablei = (void (*)(GLenum, GLuint))SDL_GL_GetProcAddress("glDisablei");
+    glColorMaski = (void (*)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean))SDL_GL_GetProcAddress("glColorMaski");
+    return 1;
 #else
 #define LOAD(name, ret, args, callargs) \
     name = (ret (*) args)SDL_GL_GetProcAddress(#name); \
     if (!name) { fprintf(stderr, "bt3: gl: missing GL entry point %s\n", #name); return 0; }
-#endif
     GL_FUNCS(LOAD)
+    GL_FUNCS_OPT(LOAD)
 #undef LOAD
     return 1;
+#endif
 }
 
 #include "gl_translate.h"
@@ -547,6 +557,14 @@ static int sCurSamp0, sCurSamp1;
 static int haveScissor = 0;
 static int lastScissor[4];
 static float lastBlendc = -1.0f;
+static int sHaveState = 0;
+static uint32_t sCurBkey = 0;
+static uint32_t sCurWmask = 0;
+static int sCurDepthTest = -1;
+static int sCurDepthMask = -1;
+static GLenum sCurDepthFunc = 0;
+static int sCurStencilTest = -1;
+static int sCurActiveTex = -1;
 
 static void apply_blend(uint32_t bkey) {
     int k[2] = {(int)((bkey >> 1) & 7), (int)((bkey >> 4) & 7)}, C = (int)((bkey >> 7) & 3), i;
@@ -580,6 +598,14 @@ static void apply_masks(uint32_t wmask) {
         glColorMask((wmask & GS_CC_R) != 0, (wmask & GS_CC_G) != 0, (wmask & GS_CC_B) != 0, (wmask & GS_CC_A) != 0);
     }
 }
+
+typedef struct FuParams {
+    int32_t mode[4];
+    float misc[4];
+    float rect[4];
+    float orig[4];
+    float extra[4];
+} FuParams;
 
 #if GL_ES
 /* The uniform blocks: a fresh slice of a large buffer per draw, written without waiting (unsynchronized) and bound
@@ -629,7 +655,7 @@ static void ubo_persist_init(GLuint bufU, GLuint bufP) {
     int k;
     sPersist = 0;
 #ifdef __EMSCRIPTEN__
-    fprintf(stderr, "bt3: gl: uniform blocks: WebGL2 BufferSubData mode\n");
+    fprintf(stderr, "bt3: gl: uniform blocks: WebGL2 batched single-upload mode\n");
     return;
 #endif
     if (!on || !SDL_GL_ExtensionSupported("GL_EXT_buffer_storage")) {
@@ -675,6 +701,9 @@ static void ubo_orphan(GLuint buf) {
     glBufferData(GL_UNIFORM_BUFFER, UBO_RING, NULL, GL_STREAM_DRAW);
 }
 static void ubo_frame(void) {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     if (sPersist) {
         return; /* (the ring's fences keep what the GPU reads; nothing to do at a frame's start) */
     }
@@ -682,6 +711,154 @@ static void ubo_frame(void) {
     ubo_orphan(sUboParams);
     sUboOff[0] = sUboOff[1] = 0;
 }
+#ifdef __EMSCRIPTEN__
+static uint8_t *sWebUboU = NULL;
+static size_t sWebUboUCap = 0;
+static uint8_t *sWebUboP = NULL;
+static size_t sWebUboPCap = 0;
+static uint32_t *sWebParamOff = NULL;
+static uint32_t sWebParamOffCap = 0;
+static size_t sWebStrideU = 512;
+static size_t sWebStrideP = 256;
+
+#define WEB_PARAM_HASH_BITS 10
+#define WEB_PARAM_HASH_SIZE (1u << WEB_PARAM_HASH_BITS)
+#define WEB_PARAM_HASH_MASK (WEB_PARAM_HASH_SIZE - 1u)
+static uint32_t sWebParamHashOff[WEB_PARAM_HASH_SIZE];
+
+static uint32_t web_hash_fu(const FuParams *p) {
+    const uint32_t *w = (const uint32_t *)p;
+    uint32_t h = 2166136261u;
+    int k;
+    for (k = 0; k < (int)(sizeof(FuParams) / 4); k++) {
+        h ^= w[k];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int web_grow_buf(uint8_t **buf, size_t *cap, size_t need) {
+    if (need <= *cap) return 1;
+    size_t ncap = *cap ? *cap : 65536;
+    while (ncap < need) ncap *= 2;
+    uint8_t *nb = (uint8_t *)realloc(*buf, ncap);
+    if (nb == NULL) return 0;
+    *buf = nb;
+    *cap = ncap;
+    return 1;
+}
+
+static void web_ubo_upload(void) {
+    size_t align = (size_t)(sUboAlign > 0 ? sUboAlign : 256);
+    sWebStrideU = ((sizeof(Vu0Uniform) + align - 1) / align) * align;
+    sWebStrideP = ((sizeof(FuParams) + align - 1) / align) * align;
+
+    if (gsVuUniCount > 0) {
+        size_t needU = (size_t)gsVuUniCount * sWebStrideU;
+        if (web_grow_buf(&sWebUboU, &sWebUboUCap, needU)) {
+            uint32_t u;
+            for (u = 0; u < gsVuUniCount; u++) {
+                memcpy(sWebUboU + (size_t)u * sWebStrideU, &gsVuUni[u], sizeof(Vu0Uniform));
+            }
+            glBindBuffer(GL_UNIFORM_BUFFER, sUboU);
+            glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)needU, sWebUboU, GL_STREAM_DRAW);
+        }
+    }
+
+    if (gsDrawCount == 0) return;
+
+    if (gsDrawCount > sWebParamOffCap) {
+        uint32_t ncap = sWebParamOffCap ? sWebParamOffCap : 4096;
+        uint32_t *no;
+        while (ncap < gsDrawCount) ncap *= 2;
+        no = (uint32_t *)realloc(sWebParamOff, (size_t)ncap * sizeof(uint32_t));
+        if (no == NULL) return;
+        sWebParamOff = no;
+        sWebParamOffCap = ncap;
+    }
+
+    {
+        float aspectPx = 1333.333f / (float)Port_PageAspectMilli() / (float)sTW;
+        float invTH = 1.0f / (float)sTH;
+        float fxDbg = getenv("BT3_FX_DEBUG") != NULL ? 1.0f : 0.0f;
+        FuParams prevBlk;
+        uint32_t prevOff = ~0u;
+        size_t countP = 0;
+        uint32_t n;
+
+        memset(&prevBlk, 0, sizeof(prevBlk));
+        memset(sWebParamHashOff, 0xFF, sizeof(sWebParamHashOff));
+        for (n = 0; n < gsDrawCount; n++) {
+            const GsDraw *d = &gsDraws[n];
+            FuParams blk;
+            if (d->native >= 4) {
+                sWebParamOff[n] = ~0u;
+                continue;
+            }
+            memset(&blk, 0, sizeof(blk));
+            if (d->native == 3) {
+                float p4[4] = {(float)d->src, d->misc[0], 0.0f, 0.0f};
+                memcpy(&blk, p4, 16);
+            } else if (d->native) {
+                float p4[4] = {aspectPx, invTH, 100.0f / 255.0f, fxDbg};
+                memcpy(&blk, p4, 16);
+            } else {
+                memcpy(blk.mode, d->mode, sizeof(blk.mode));
+                memcpy(blk.misc, d->misc, sizeof(blk.misc));
+                memcpy(blk.rect, d->rect, sizeof(blk.rect));
+                memcpy(blk.orig, d->orig, sizeof(blk.orig));
+                blk.extra[0] = (d->vu && (uint32_t)d->uniform < gsVuUniCount) ?
+                    (gsVuUni[d->uniform].misc[2] > 0.0f ? gsVuUni[d->uniform].misc[2] : 0.0f) : gsZMax;
+                blk.extra[1] = (sPipes[d->pipeline].key & (1u << 9)) ? 1.0f : 0.0f;
+            }
+            if (countP > 0 && memcmp(&blk, &prevBlk, sizeof(FuParams)) == 0) {
+                sWebParamOff[n] = prevOff;
+            } else {
+                uint32_t slot = web_hash_fu(&blk) & WEB_PARAM_HASH_MASK;
+                uint32_t found = ~0u;
+                uint32_t emptySlot = ~0u;
+                uint32_t probe;
+                for (probe = 0; probe < 16u; probe++) {
+                    uint32_t idx = (slot + probe) & WEB_PARAM_HASH_MASK;
+                    uint32_t hOff = sWebParamHashOff[idx];
+                    if (hOff == ~0u) {
+                        emptySlot = idx;
+                        break;
+                    }
+                    if (memcmp(sWebUboP + hOff, &blk, sizeof(FuParams)) == 0) {
+                        found = hOff;
+                        break;
+                    }
+                }
+                if (found != ~0u) {
+                    sWebParamOff[n] = found;
+                    prevBlk = blk;
+                    prevOff = found;
+                } else {
+                    size_t off = countP * sWebStrideP;
+                    size_t needP = off + sWebStrideP;
+                    if (!web_grow_buf(&sWebUboP, &sWebUboPCap, needP)) {
+                        sWebParamOff[n] = ~0u;
+                        continue;
+                    }
+                    memcpy(sWebUboP + off, &blk, sizeof(FuParams));
+                    prevBlk = blk;
+                    prevOff = (uint32_t)off;
+                    if (emptySlot != ~0u) {
+                        sWebParamHashOff[emptySlot] = prevOff;
+                    }
+                    sWebParamOff[n] = prevOff;
+                    countP++;
+                }
+            }
+        }
+        if (countP > 0) {
+            glBindBuffer(GL_UNIFORM_BUFFER, sUboParams);
+            glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(countP * sWebStrideP), sWebUboP, GL_STREAM_DRAW);
+        }
+    }
+}
+#endif
 static void ubo_put_persist(int which, GLuint buf, GLuint binding, const void *p, size_t n, size_t block) {
     GLintptr off = (sPer[which].off + sUboAlign - 1) / sUboAlign * sUboAlign;
     int s = sPer[which].seg;
@@ -758,29 +935,36 @@ static void set_pipe(int pipe) {
                       p->nd && sMainProgNd[pi] != 0 ? sMainProgNd[pi] : sMainProg[pi];
         if (sCurProgram != prog) { sCurProgram = prog; glUseProgram(prog); }
     }
-    apply_blend(p->bkey);
-    apply_masks(p->wmask);
+    if (!sHaveState || p->bkey != sCurBkey) { apply_blend(p->bkey); sCurBkey = p->bkey; }
+    if (!sHaveState || p->wmask != sCurWmask) { apply_masks(p->wmask); sCurWmask = p->wmask; }
     if (p->fx) {
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_STENCIL_TEST);
-        glDepthMask(GL_FALSE);
+        if (!sHaveState || sCurDepthTest != 0) { glDisable(GL_DEPTH_TEST); sCurDepthTest = 0; }
+        if (!sHaveState || sCurStencilTest != 0) { glDisable(GL_STENCIL_TEST); sCurStencilTest = 0; }
+        if (!sHaveState || sCurDepthMask != 0) { glDepthMask(GL_FALSE); sCurDepthMask = 0; }
     } else {
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(p->zwrite ? GL_TRUE : GL_FALSE);
-        glDepthFunc(p->ztst == 0 ? GL_NEVER : p->ztst == 1 ? GL_ALWAYS : p->ztst == 2 ? GL_GEQUAL : GL_GREATER);
+        int wantDm = p->zwrite ? 1 : 0;
+        GLenum wantDf = p->ztst == 0 ? GL_NEVER : p->ztst == 1 ? GL_ALWAYS : p->ztst == 2 ? GL_GEQUAL : GL_GREATER;
+        if (!sHaveState || sCurDepthTest != 1) { glEnable(GL_DEPTH_TEST); sCurDepthTest = 1; }
+        if (!sHaveState || sCurDepthMask != wantDm) { glDepthMask(wantDm ? GL_TRUE : GL_FALSE); sCurDepthMask = wantDm; }
+        if (!sHaveState || sCurDepthFunc != wantDf) { glDepthFunc(wantDf); sCurDepthFunc = wantDf; }
         if (p->shadow) {
-            glEnable(GL_STENCIL_TEST);
-            glStencilFunc(GL_EQUAL, 0, 0xff);
-            glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-            glStencilMask(0xff);
+            if (!sHaveState || sCurStencilTest != 1) {
+                glEnable(GL_STENCIL_TEST);
+                glStencilFunc(GL_EQUAL, 0, 0xff);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+                glStencilMask(0xff);
+                sCurStencilTest = 1;
+            }
         } else {
-            glDisable(GL_STENCIL_TEST);
+            if (!sHaveState || sCurStencilTest != 0) { glDisable(GL_STENCIL_TEST); sCurStencilTest = 0; }
         }
     }
+    sHaveState = 1;
 }
 
 static void set_native(int effect) {
     sCurPipe = -1;
+    sHaveState = 0;
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     glDepthMask(GL_FALSE);
@@ -813,22 +997,26 @@ static void set_scissor(const int *sc) {
 }
 
 static void set_textures(GLuint t0, int s0, GLuint t1, int s1, GLuint t2, int s2) {
-    if (sCurTex0 != t0 || sCurSamp0 != s0) {
-        glActiveTexture(GL_TEXTURE0);
+    if (sCurTex0 != t0) {
+        if (sCurActiveTex != 0) { glActiveTexture(GL_TEXTURE0); sCurActiveTex = 0; }
         glBindTexture(GL_TEXTURE_2D, t0);
-        glBindSampler(0, sSamplers[s0]);
         sCurTex0 = t0;
+    }
+    if (sCurSamp0 != s0) {
+        glBindSampler(0, sSamplers[s0]);
         sCurSamp0 = s0;
     }
-    if (sCurTex1 != t1 || sCurSamp1 != s1) {
-        glActiveTexture(GL_TEXTURE0 + 1);
+    if (sCurTex1 != t1) {
+        if (sCurActiveTex != 1) { glActiveTexture(GL_TEXTURE0 + 1); sCurActiveTex = 1; }
         glBindTexture(GL_TEXTURE_2D, t1);
-        glBindSampler(1, sSamplers[s1]);
         sCurTex1 = t1;
+    }
+    if (sCurSamp1 != s1) {
+        glBindSampler(1, sSamplers[s1]);
         sCurSamp1 = s1;
     }
     if (t2 != 0 && sCurTex2 != t2) {
-        glActiveTexture(GL_TEXTURE0 + 2);
+        if (sCurActiveTex != 2) { glActiveTexture(GL_TEXTURE0 + 2); sCurActiveTex = 2; }
         glBindTexture(GL_TEXTURE_2D, t2);
         glBindSampler(2, sSamplers[6]);
         sCurTex2 = t2;
@@ -865,6 +1053,7 @@ static void bind_target(int i, int clear, int nodepth) {
         else { glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); }
         glDepthMask(GL_TRUE);
         sCurPipe = -1;
+        sHaveState = 0;
         glClearBufferfv(GL_COLOR, 0, col);
         glClearBufferfv(GL_COLOR, 1, aux);
         glClearBufferfv(GL_DEPTH, 0, &dep);
@@ -918,6 +1107,11 @@ static int gl_init(void) {
 #endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);   /* (the window's own buffer is only presented to) */
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+#ifdef __EMSCRIPTEN__
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+#endif
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -1260,26 +1454,40 @@ static void web_present_bitmap(void) {
         if (!oc || gl.isContextLost()) return;
         var bw = oc.width | 0;
         var bh = oc.height | 0;
-        var byteLen = bw * bh * 4;
         var base = $2 >> 2;
-        var cap = HEAPU32[base + 6];
-        if (bw > 0 && bh > 0 && byteLen <= cap) {
-            if (!globalThis.__bt3ReadBuf || globalThis.__bt3ReadBuf.byteLength !== byteLen) {
-                globalThis.__bt3ReadBuf = new Uint8Array(byteLen);
+        var useBitmap = Atomics.load(HEAP32, base + 7) === 1;
+        if (bw > 0 && bh > 0 && useBitmap && typeof oc.transferToImageBitmap === 'function') {
+            var bmp = oc.transferToImageBitmap();
+            if (bmp) {
+                postMessage({ cmd: 9, handler: '__bt3OnFrame', args: [bmp] }, [bmp]);
             }
-            gl.bindFramebuffer(0x8CA8, null);
-            gl.bindBuffer(0x88EB, null);
-            gl.pixelStorei(0x0D05, 1);
-            gl.readPixels(0, 0, bw, bh, 0x1908, 0x1401, globalThis.__bt3ReadBuf);
-            var curSlot = Atomics.load(HEAP32, base + 1) & 1;
-            var nextSlot = curSlot ^ 1;
-            var dstPtr = HEAPU32[base + 4 + nextSlot];
-            if (dstPtr) {
-                HEAPU8.set(globalThis.__bt3ReadBuf, dstPtr);
-                Atomics.store(HEAP32, base + 2, bw);
-                Atomics.store(HEAP32, base + 3, bh);
-                Atomics.store(HEAP32, base + 1, nextSlot);
-                Atomics.add(HEAP32, base + 0, 1);
+        } else {
+            var byteLen = bw * bh * 4;
+            var cap = HEAPU32[base + 6];
+            if (bw > 0 && bh > 0 && byteLen <= cap) {
+                if (!globalThis.__bt3ReadBuf || globalThis.__bt3ReadBuf.byteLength !== byteLen) {
+                    globalThis.__bt3ReadBuf = new Uint8Array(byteLen);
+                }
+                gl.bindFramebuffer(0x8CA8, null);
+                gl.bindBuffer(0x88EB, null);
+                gl.pixelStorei(0x0D05, 1);
+                gl.readPixels(0, 0, bw, bh, 0x1908, 0x1401, globalThis.__bt3ReadBuf);
+                var curSlot = Atomics.load(HEAP32, base + 1) & 1;
+                var nextSlot = curSlot ^ 1;
+                var dstPtr = HEAPU32[base + 4 + nextSlot];
+                if (dstPtr) {
+                    var seq = Atomics.load(HEAP32, base + 0);
+                    if ((seq & 1) !== 0) {
+                        seq++;
+                        Atomics.store(HEAP32, base + 0, seq);
+                    }
+                    Atomics.store(HEAP32, base + 0, seq + 1);
+                    HEAPU8.set(globalThis.__bt3ReadBuf, dstPtr);
+                    Atomics.store(HEAP32, base + 2, bw);
+                    Atomics.store(HEAP32, base + 3, bh);
+                    Atomics.store(HEAP32, base + 1, nextSlot);
+                    Atomics.store(HEAP32, base + 0, seq + 2);
+                }
             }
         }
         var w = $0;
@@ -1314,8 +1522,14 @@ static void frame_end(void) {
     SDL_Event ev;
     int cur = -1, best = -1, i;
     uint32_t n;
-    struct { int32_t mode[4]; float misc[4]; float rect[4]; float orig[4]; float extra[4]; } fu, lastFu;
+    FuParams fu, lastFu;
     int haveFu = 0;
+    GLuint curVao = 0;
+#ifdef __EMSCRIPTEN__
+    int lastUni = -1;
+    uint32_t lastParamOff = ~0u;
+    (void)fu; (void)lastFu; (void)haveFu;
+#endif
 
 #ifdef __ANDROID__
     (void)ev;
@@ -1324,7 +1538,11 @@ static void frame_end(void) {
 #elif defined(__EMSCRIPTEN__)
     (void)ev;
     GsGpu_PollEvents();
-    WebBT3_TickTelemetry(gGsFrame);
+    WebBT3_ApplyPendingGraphics();
+    {
+        static unsigned sWebPresented = 0;
+        WebBT3_TickTelemetry(++sWebPresented);
+    }
 #else
     GsGpu_TitlePoll();
     while (SDL_PollEvent(&ev)) {
@@ -1371,8 +1589,12 @@ static void frame_end(void) {
 
 #if GL_ES
     /* the vertices into fresh storage (the last frame's may still be read by the GPU: rewriting them in place made
-       the driver copy or wait), the uniform blocks likewise (ubo_frame) */
+       the driver copy or wait), the uniform blocks likewise (ubo_frame / web_ubo_upload) */
+#ifdef __EMSCRIPTEN__
+    web_ubo_upload();
+#else
     ubo_frame();
+#endif
     if (gsVertCount != 0) {
         glBindBuffer(GL_ARRAY_BUFFER, sVboGs);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gsVertCount * sizeof(Vtx)), gsVerts, GL_STREAM_DRAW);
@@ -1429,10 +1651,13 @@ static void frame_end(void) {
     gGsFbUploads = 0;
 
     glBindVertexArray(sVaoGs);
+    curVao = sVaoGs;
     sCurPipe = -1;
+    sHaveState = 0;
     sCurProgram = 0;
     sCurTex0 = sCurTex1 = sCurTex2 = 0;
     sCurSamp0 = sCurSamp1 = -1;
+    sCurActiveTex = -1;
     haveScissor = 0;
     lastBlendc = -1.0f;
     /* The present draws its full-screen triangle with the scissor test off (see the end of this function); turn it
@@ -1492,32 +1717,50 @@ static void frame_end(void) {
             continue;
         }
         if (d->native == 3) {
+#ifndef __EMSCRIPTEN__
             float params[4] = {(float)d->src, d->misc[0], 0.0f, 0.0f};
+#endif
             if (!gsTargets[d->target].cleared) { continue; }
             if (cur != d->target) { bind_target(d->target, 0, 0); cur = d->target; }
             sWantFetch = 0;
             set_pipe(d->pipeline);
             set_textures(sTgDep[d->target], 6, sAuxCopy, 6, (GLuint)d->tex, 6);
+#ifdef __EMSCRIPTEN__
+            if (sWebParamOff != NULL && sWebParamOff[n] != ~0u && sWebParamOff[n] != lastParamOff) {
+                glBindBufferRange(GL_UNIFORM_BUFFER, 1, sUboParams, (GLintptr)sWebParamOff[n], sizeof(FuParams));
+                lastParamOff = sWebParamOff[n];
+            }
+#else
             set_params(params, 16);
             haveFu = 0; /* the Params block now holds this pass's: the next primitive sends its own again */
+#endif
             if (d->blendc != lastBlendc) { glBlendColor(d->blendc, d->blendc, d->blendc, d->blendc); lastBlendc = d->blendc; }
             set_scissor(d->scissor);
             fx_draw();
             continue;
         }
         if (d->native) {
+#ifndef __EMSCRIPTEN__
             float params[4];
+            extern int Port_PageAspectMilli(void); /* plat_stub.c: the shape of the page shown now */
+#endif
             if (!gsTargets[d->target].cleared) { continue; }
             if (cur != d->target) { bind_target(d->target, 0, 0); cur = d->target; }
             set_native(d->native);
             set_textures(sAuxCopy, 6, 0, 6, 0, 6);
-            extern int Port_PageAspectMilli(void); /* plat_stub.c: the shape of the page shown now */
+#ifdef __EMSCRIPTEN__
+            if (sWebParamOff != NULL && sWebParamOff[n] != ~0u && sWebParamOff[n] != lastParamOff) {
+                glBindBufferRange(GL_UNIFORM_BUFFER, 1, sUboParams, (GLintptr)sWebParamOff[n], sizeof(FuParams));
+                lastParamOff = sWebParamOff[n];
+            }
+#else
             params[0] = 1333.333f / (float)Port_PageAspectMilli() / (float)sTW; /* one PS2 pixel across, as wide as at 4:3 (outline.frag) */
             params[1] = 1.0f / (float)sTH;
             params[2] = 100.0f / 255.0f;
             params[3] = getenv("BT3_FX_DEBUG") != NULL ? 1.0f : 0.0f;
             set_params(params, 16);
             haveFu = 0;
+#endif
             set_scissor(d->scissor);
             fx_draw();
             continue;
@@ -1559,10 +1802,25 @@ static void frame_end(void) {
             glClear(GL_STENCIL_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
             haveScissor = 0;
+            sHaveState = 0;
+            sCurPipe = -1;
         }
         sWantFetch = sHasFetch && d->misc[1] != 0.0f; /* (a draw that tests the destination alpha) */
         set_pipe(d->pipeline);
-        glBindVertexArray(d->vu ? sVaoVu : sVaoGs);
+        {
+            GLuint wantVao = d->vu ? sVaoVu : sVaoGs;
+            if (curVao != wantVao) { glBindVertexArray(wantVao); curVao = wantVao; }
+        }
+#ifdef __EMSCRIPTEN__
+        if (d->vu && d->uniform != lastUni && (uint32_t)d->uniform < gsVuUniCount) {
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, sUboU, (GLintptr)((size_t)d->uniform * sWebStrideU), sizeof(Vu0Uniform));
+            lastUni = d->uniform;
+        }
+        if (sWebParamOff != NULL && sWebParamOff[n] != ~0u && sWebParamOff[n] != lastParamOff) {
+            glBindBufferRange(GL_UNIFORM_BUFFER, 1, sUboParams, (GLintptr)sWebParamOff[n], sizeof(FuParams));
+            lastParamOff = sWebParamOff[n];
+        }
+#else
         if (d->vu) { set_uniform_u(&gsVuUni[d->uniform]); }
         memset(&fu, 0, sizeof(fu));
         memcpy(fu.mode, d->mode, sizeof(fu.mode));
@@ -1576,6 +1834,7 @@ static void frame_end(void) {
             memcpy(&lastFu, &fu, sizeof(fu));
             haveFu = 1;
         }
+#endif
         set_textures((GLuint)d->tex, d->sampler, sDateCopy, 6, 0, 6);
         if (d->blendc != lastBlendc) { glBlendColor(d->blendc, d->blendc, d->blendc, d->blendc); lastBlendc = d->blendc; }
         set_scissor(d->scissor);
