@@ -76,8 +76,8 @@ function loadEnvConfig(rootDir) {
     }
   }
   return {
-    cdnBaseUrl: process.env.BT3_CDN_URL || vars.BT3_CDN_URL || '',
-    netServiceUrl: process.env.BT3_NET_URL || vars.BT3_NET_URL || '',
+    cdnBaseUrl: process.env.BT_CDN_URL || vars.BT_CDN_URL || '',
+    netServiceUrl: process.env.BT_NET_URL || vars.BT_NET_URL || '',
   };
 }
 

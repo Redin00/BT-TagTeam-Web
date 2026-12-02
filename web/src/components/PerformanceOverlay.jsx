@@ -129,7 +129,7 @@ function SparklineSvg({ samples, width = 280, height = 54, compact = false }) {
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={compact ? 'bt3-spark-mini' : 'bt3-spark-full'} x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={compact ? 'bt-spark-mini' : 'bt-spark-full'} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.32" />
             <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.02" />
           </linearGradient>
@@ -156,7 +156,7 @@ function SparklineSvg({ samples, width = 280, height = 54, compact = false }) {
             />
           </>
         )}
-        <path d={areaPath} fill={`url(#${compact ? 'bt3-spark-mini' : 'bt3-spark-full'})`} />
+        <path d={areaPath} fill={`url(#${compact ? 'bt-spark-mini' : 'bt-spark-full'})`} />
         <path
           d={linePath}
           fill="none"
@@ -653,7 +653,7 @@ export function PerformancePopover({
                 step="10"
                 value={graphics.glow ?? 60}
                 onChange={(e) => onChangeGraphics({ ...graphics, glow: Number(e.target.value) })}
-                className="bt3-slider w-full"
+                className="bt-slider w-full"
               />
             </div>
 
@@ -670,7 +670,7 @@ export function PerformancePopover({
                 step="10"
                 value={graphics.glare ?? 60}
                 onChange={(e) => onChangeGraphics({ ...graphics, glare: Number(e.target.value) })}
-                className="bt3-slider w-full"
+                className="bt-slider w-full"
               />
             </div>
           </div>

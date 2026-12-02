@@ -18,8 +18,8 @@ export function buildSyntheticCdnData() {
   const count = 3;
   const headerSize = 2048;
   const entry0 = Buffer.alloc(4096, 0xA5);
-  const entry1 = Buffer.from('BT3_SYNTHETIC_ARENA_CHUNK_' + 'Z'.repeat(3000));
-  const entry2 = Buffer.from('BT3_SYNTHETIC_CHAR_CHUNK_' + 'G'.repeat(5000));
+  const entry1 = Buffer.from('BT_SYNTHETIC_ARENA_CHUNK_' + 'Z'.repeat(3000));
+  const entry2 = Buffer.from('BT_SYNTHETIC_CHAR_CHUNK_' + 'G'.repeat(5000));
 
   const off0 = headerSize;
   const off1 = off0 + Math.ceil(entry0.length / 2048) * 2048;

@@ -78,7 +78,7 @@
   background: #38445D;
 }
 
-input[type='range'].bt3-slider {
+input[type='range'].bt-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 6px;
@@ -87,7 +87,7 @@ input[type='range'].bt3-slider {
   outline: none;
 }
 
-input[type='range'].bt3-slider::-webkit-slider-thumb {
+input[type='range'].bt-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 14px;
@@ -98,7 +98,7 @@ input[type='range'].bt3-slider::-webkit-slider-thumb {
   cursor: pointer;
 }
 
-input[type='range'].bt3-slider::-moz-range-thumb {
+input[type='range'].bt-slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 999px;

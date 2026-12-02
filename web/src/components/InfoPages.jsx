@@ -93,10 +93,10 @@ export default function InfoPages({ route, onNavigate }) {
             </div>
             <div>
               <div className="font-display text-base sm:text-xl tracking-wider uppercase text-[#F1F4F9] group-hover:text-[#F59E0B] transition-colors leading-none">
-                BT3 TagTeam Web
+                BT TagTeam Web
               </div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">
-                Budokai Tenkaichi 3 · Tag Team Edition
+                Budokai Tenkaichi · Tag Team Edition
               </div>
             </div>
           </button>
@@ -174,9 +174,9 @@ export default function InfoPages({ route, onNavigate }) {
 
             <div className="space-y-4 text-sm leading-relaxed text-[#CBD5E1]">
               <p>
-                <strong className="text-[#F1F4F9]">BT3 TagTeam Web</strong> is an open-source fan project
+                <strong className="text-[#F1F4F9]">BT TagTeam Web</strong> is an open-source fan project
                 created to make{' '}
-                <strong className="text-[#F1F4F9]">Dragon Ball Z: Budokai Tenkaichi 3 — Tag Team</strong>{' '}
+                <strong className="text-[#F1F4F9]">Dragon Ball Z: Budokai Tenkaichi — Tag Team</strong>{' '}
                 accessible right in modern web browsers with zero complex setup.
               </p>
               <p>
@@ -185,7 +185,7 @@ export default function InfoPages({ route, onNavigate }) {
                 alongside friends.
               </p>
               <p className="text-xs text-[#94A3B8]">
-                This is a non-commercial community project. Dragon Ball Z, Budokai Tenkaichi 3, and all
+                This is a non-commercial community project. Dragon Ball Z, Budokai Tenkaichi, and all
                 associated characters and trademarks belong to their respective owners.
               </p>
             </div>
@@ -233,7 +233,7 @@ export default function InfoPages({ route, onNavigate }) {
                   1. Scope &amp; General Principles
                 </h2>
                 <p className="text-[#94A3B8]">
-                  This Privacy Policy governs access to and use of <strong className="text-[#F1F4F9]">BT3 TagTeam Web</strong>.
+                  This Privacy Policy governs access to and use of <strong className="text-[#F1F4F9]">BT TagTeam Web</strong>.
                   The application is designed on a data-minimization architecture: core gameplay executes client-side
                   within your web browser, and no user registration, personal profile, or payment information is requested
                   or required to use the service.

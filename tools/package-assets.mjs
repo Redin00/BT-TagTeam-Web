@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Indexes a legally extracted `gamedata` folder (BT3/BT4 ISO),
+ * Indexes a legally extracted `gamedata` folder (Budokai Tenkaichi / BT4 ISO),
  * generating `manifest.json` (for HTTP Range streaming & SHA-256 checks) and `r2-cors.json`
  * for Cloudflare R2.
  *

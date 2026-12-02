@@ -1,8 +1,8 @@
-import { BT3Runtime } from '../runtime/bt3-runtime.js';
+import { BTRuntime } from '../runtime/bt-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const logEl = $('log');
-const canvas = $('bt3-canvas');
+const canvas = $('bt-canvas');
 
 function appendLog(msg, kind = 'info') {
   const ts = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -44,7 +44,7 @@ function createOrUpdateRuntime() {
     return runtime;
   }
 
-  runtime = new BT3Runtime({
+  runtime = new BTRuntime({
     canvas,
     wasmJsUrl: '/build/web/bt3.js',
     datUrl: '/build/web/bt3.wasm.dat',
@@ -54,31 +54,31 @@ function createOrUpdateRuntime() {
     playerName,
   });
 
-  runtime.addEventListener('bt3:ready', () => {
+  runtime.addEventListener('bt:ready', () => {
     $('st-wasm').textContent = 'Ready (awaiting Start)';
     $('st-wasm').className = 'ok';
     appendLog('WASM module ready: Memory/IDBFS initialized.', 'ok');
   });
 
-  runtime.addEventListener('bt3:error', (ev) => {
+  runtime.addEventListener('bt:error', (ev) => {
     $('st-wasm').textContent = 'Error';
     $('st-wasm').className = 'err';
     appendLog(`Engine ERROR: ${ev.detail?.message}`, 'err');
   });
 
-  runtime.addEventListener('bt3:asset-progress', (ev) => {
+  runtime.addEventListener('bt:asset-progress', (ev) => {
     const s = ev.detail?.stats || runtime.streamer.getStats();
     const toMb = (n) => ((n || 0) / (1024 * 1024)).toFixed(2);
     $('st-assets').textContent = `${toMb(s.bytesFromCdn)} / ${toMb(s.bytesFromIdb)} / ${toMb(s.ramUsedBytes)} MB`;
   });
 
-  runtime.addEventListener('bt3:net-status', (ev) => {
+  runtime.addEventListener('bt:net-status', (ev) => {
     const d = ev.detail || {};
     const peerTx = (d.peers || []).map((p) => `#${p.id}:${p.transport}`).join(', ');
     $('st-net').textContent = `${d.transport || (d.connected ? 'connected' : 'off')}${peerTx ? ` [${peerTx}]` : ''}`;
   });
 
-  runtime.addEventListener('bt3:telemetry', (ev) => {
+  runtime.addEventListener('bt:telemetry', (ev) => {
     const t = ev.detail || {};
     $('st-fps').textContent = `${t.fps ?? 0} FPS / ${t.vblanks ?? 0}`;
     if (t.roomCode) {
@@ -91,7 +91,7 @@ function createOrUpdateRuntime() {
     $('st-assets').textContent = `${toMb(s.bytesFromCdn)} / ${toMb(s.bytesFromIdb)} / ${toMb(s.ramUsedBytes)} MB`;
   });
 
-  runtime.addEventListener('bt3:log', (ev) => {
+  runtime.addEventListener('bt:log', (ev) => {
     appendLog(ev.detail?.text || '', ev.detail?.level === 'warn' ? 'err' : 'info');
   });
 

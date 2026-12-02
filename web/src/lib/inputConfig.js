@@ -1,6 +1,6 @@
-import { DEFAULT_GAMEPAD_MAP, DEFAULT_KEY_MAP, PS2_PAD } from '@runtime/bt3-runtime.js';
+import { DEFAULT_GAMEPAD_MAP, DEFAULT_KEY_MAP, PS2_PAD } from '@runtime/bt-runtime.js';
 
-const STORAGE_INPUT_KEY = 'bt3_web_input_v1';
+const STORAGE_INPUT_KEY = 'bt_web_input_v1';
 
 export const DS2_BUTTONS = [
   { id: 'SQUARE', bit: PS2_PAD.SQUARE, symbol: '□', label: 'Square', action: 'Melee Attack', group: 'face', accent: '#EC4899' },

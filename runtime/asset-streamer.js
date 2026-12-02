@@ -2,14 +2,14 @@
  * AssetStreamer — Progressive on-demand streaming via HTTP Range Requests (RFC 7233)
  * with a 3-tier cache:
  *   1. RAM LRU (O(1) access to recent blocks)
- *   2. IndexedDB ('BT3AssetCache') for zero-egress persistence across sessions
+ *   2. IndexedDB ('BTAssetCache') for zero-egress persistence across sessions
  *   3. CDN HTTP Range (206 Partial Content) over .AFS archives or loose files
  */
 export class AssetStreamer {
   /**
    * @param {object} opts
    * @param {string} opts.cdnBaseUrl CDN base URL (e.g. Cloudflare R2 or dev-cdn-server)
-   * @param {string} [opts.cacheName='BT3AssetCache']
+   * @param {string} [opts.cacheName='BTAssetCache']
    * @param {number} [opts.ramLimitBytes=134217728] RAM LRU cache limit (default 128 MB)
    * @param {number} [opts.chunkSizeBytes=2097152] Range chunk size (default 2 MB)
    * @param {number} [opts.smallFileWholeBytes=4194304] Fetch small loose files whole in one request (default 4 MB)
@@ -17,7 +17,7 @@ export class AssetStreamer {
    */
   constructor(opts = {}) {
     this.cdnBaseUrl = (opts.cdnBaseUrl || '').replace(/\/+$/, '');
-    this.cacheName = opts.cacheName || 'BT3AssetCache';
+    this.cacheName = opts.cacheName || 'BTAssetCache';
     this.ramLimitBytes = opts.ramLimitBytes ?? 128 * 1024 * 1024;
     this.chunkSizeBytes = opts.chunkSizeBytes ?? 2 * 1024 * 1024;
     this.smallFileWholeBytes = opts.smallFileWholeBytes ?? 4 * 1024 * 1024;

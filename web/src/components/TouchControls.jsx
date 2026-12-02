@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { PS2_PAD } from '@runtime/bt3-runtime.js';
+import { PS2_PAD } from '@runtime/bt-runtime.js';
 
 const FACE_BTNS = [
   { bit: PS2_PAD.TRIANGLE, symbol: '△', label: 'Blast', pos: 'top-0 left-1/2 -translate-x-1/2', ring: 'border-[#10B981]/60 text-[#34D399]' },

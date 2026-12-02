@@ -20,7 +20,7 @@ async function getIdbChunkCount() {
   if (typeof indexedDB === 'undefined') return 0;
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open('BT3AssetCache', 1);
+      const req = indexedDB.open('BTAssetCache', 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
@@ -71,7 +71,7 @@ async function clearIdbDatabase() {
   if (typeof indexedDB === 'undefined') return;
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open('BT3AssetCache', 1);
+      const req = indexedDB.open('BTAssetCache', 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');

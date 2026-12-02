@@ -12,7 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { BT3Runtime } from '@runtime/bt3-runtime.js';
+import { BTRuntime } from '@runtime/bt-runtime.js';
 import TouchControls from './TouchControls.jsx';
 import { PerformanceMiniHud, PerformancePopover } from './PerformanceOverlay.jsx';
 import { resolveTouchEnabled } from '../lib/config.js';
@@ -172,13 +172,13 @@ export default function GameStage({
     };
   }, []);
 
-  // Boot BT3Runtime cleanly once <canvas> mounts
+  // Boot BTRuntime cleanly once <canvas> mounts
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
 
     let cancelled = false;
-    const rt = new BT3Runtime({
+    const rt = new BTRuntime({
       canvas,
       wasmJsUrl: '/build/web/bt3.js',
       datUrl: '/build/web/bt3.wasm.dat',
@@ -230,9 +230,9 @@ export default function GameStage({
       }));
     };
 
-    rt.addEventListener('bt3:telemetry', onTelemetry);
-    rt.addEventListener('bt3:asset-progress', onProgress);
-    rt.addEventListener('bt3:error', onError);
+    rt.addEventListener('bt:telemetry', onTelemetry);
+    rt.addEventListener('bt:asset-progress', onProgress);
+    rt.addEventListener('bt:error', onError);
 
     (async () => {
       try {
@@ -286,9 +286,9 @@ export default function GameStage({
 
     return () => {
       cancelled = true;
-      rt.removeEventListener('bt3:telemetry', onTelemetry);
-      rt.removeEventListener('bt3:asset-progress', onProgress);
-      rt.removeEventListener('bt3:error', onError);
+      rt.removeEventListener('bt:telemetry', onTelemetry);
+      rt.removeEventListener('bt:asset-progress', onProgress);
+      rt.removeEventListener('bt:error', onError);
       rt.dispose();
       runtimeRef.current = null;
     };
@@ -522,7 +522,7 @@ export default function GameStage({
                       step="0.05"
                       value={audio[ch.key]}
                       onChange={(e) => onChangeAudio({ ...audio, [ch.key]: Number(e.target.value), muted: false })}
-                      className="bt3-slider w-full"
+                      className="bt-slider w-full"
                     />
                   </div>
                 ))}

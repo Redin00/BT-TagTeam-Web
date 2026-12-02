@@ -75,13 +75,13 @@ function align4(n) {
 }
 
 /**
- * Step 1 client-side orchestrator:
- *  - instantiates `bt3.wasm` with pthreads/WebGL2 (`OffscreenCanvas`)
+ * Client-side runtime orchestrator:
+ *  - instantiates the engine WebAssembly module with pthreads/WebGL2 (`OffscreenCanvas`)
  *  - mounts IDBFS at `/saves` and loads `bt3.wasm.dat` / `bt3.wasm.mem` into MEMFS
  *  - serves VFS/HTTP/Relay requests over SharedArrayBuffer without blocking the main thread
  *  - maps HTML5 Gamepad API + keyboard inputs to `WebBT3_SetInputState`.
  */
-export class BT3Runtime extends EventTarget {
+export class BTRuntime extends EventTarget {
   /**
    * @param {object} opts
    * @param {HTMLCanvasElement|null} [opts.canvas]
@@ -106,12 +106,12 @@ export class BT3Runtime extends EventTarget {
 
     this.streamer = new AssetStreamer({
       cdnBaseUrl: this.cdnBaseUrl,
-      onProgress: (info) => this.#emit('bt3:asset-progress', info),
+      onProgress: (info) => this.#emit('bt:asset-progress', info),
     });
 
     this.netBridge = new NetBridge({
       serviceUrl: this.netServiceUrl,
-      onStatus: (st) => this.#emit('bt3:net-status', st),
+      onStatus: (st) => this.#emit('bt:net-status', st),
       onPacket: (bytes) => this.#pushRxPacket(bytes),
     });
 
@@ -176,7 +176,7 @@ export class BT3Runtime extends EventTarget {
       ['translations/port/en.json', '/gamedata/game-text/translations/port/en.json'],
     ];
 
-    const [{ default: createBT3Module }, datBuf, memBuf, preloadedFiles] = await Promise.all([
+    const [{ default: createBTModule }, datBuf, memBuf, preloadedFiles] = await Promise.all([
       import(/* @vite-ignore */ this.wasmJsUrl),
       fetchBuffer(this.datUrl),
       fetchBuffer(this.memUrl),
@@ -202,22 +202,22 @@ export class BT3Runtime extends EventTarget {
     }
     const dummyCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : undefined;
     if (dummyCanvas) {
-      dummyCanvas.id = '__bt3_dummy_canvas';
+      dummyCanvas.id = '__bt_dummy_canvas';
       dummyCanvas.width = 2;
       dummyCanvas.height = 2;
     }
 
     const runtime = this;
-    const mod = await createBT3Module({
+    const mod = await createBTModule({
       canvas: dummyCanvas,
       locateFile(path) {
         return wasmDirUrl + path;
       },
       print(text) {
-        runtime.#emit('bt3:log', { level: 'info', text: String(text) });
+        runtime.#emit('bt:log', { level: 'info', text: String(text) });
       },
       printErr(text) {
-        runtime.#emit('bt3:log', { level: 'warn', text: String(text) });
+        runtime.#emit('bt:log', { level: 'warn', text: String(text) });
       },
       onRuntimeInitialized() {
         try {
@@ -238,7 +238,7 @@ export class BT3Runtime extends EventTarget {
         runtime.#wireCallbacks(this, () => {
           runtime._ready = true;
           resolveReady();
-          runtime.#emit('bt3:ready', {
+          runtime.#emit('bt:ready', {
             vfsPtr: runtime.vfsPtr,
             httpPtr: runtime.httpPtr,
             relayPtr: runtime.relayPtr,
@@ -251,7 +251,7 @@ export class BT3Runtime extends EventTarget {
     await new Promise((resolve) => {
       mod.FS.syncfs(true, (err) => {
         if (err) {
-          runtime.#emit('bt3:log', { level: 'warn', text: `IDBFS syncfs init warning: ${err}` });
+          runtime.#emit('bt:log', { level: 'warn', text: `IDBFS syncfs init warning: ${err}` });
         }
         resolve();
       });
@@ -262,7 +262,7 @@ export class BT3Runtime extends EventTarget {
         if (!runtime._ready) {
           runtime._ready = true;
           resolveReady();
-          runtime.#emit('bt3:ready', {
+          runtime.#emit('bt:ready', {
             vfsPtr: runtime.vfsPtr,
             httpPtr: runtime.httpPtr,
             relayPtr: runtime.relayPtr,
@@ -485,7 +485,7 @@ export class BT3Runtime extends EventTarget {
 
   async #ensureBootReady() {
     if (!this.module) {
-      throw new Error('BT3Runtime.init() has not been called');
+      throw new Error('BTRuntime.init() has not been called');
     }
     await this._readyPromise;
     if (!this.streamer.manifest && this.cdnBaseUrl) {
@@ -497,7 +497,7 @@ export class BT3Runtime extends EventTarget {
     this.module = mod;
     if (this.canvas) {
       if (!this.canvas.id) {
-        this.canvas.id = 'bt3-canvas';
+        this.canvas.id = 'bt-canvas';
       }
       mod.ccall('WebBT3_SetCanvasId', null, ['string'], ['#' + this.canvas.id]);
     }
@@ -553,7 +553,7 @@ export class BT3Runtime extends EventTarget {
           mod.FS.syncfs(false, (err) => {
             this._syncingSaves = false;
             if (err) {
-              this.#emit('bt3:log', { level: 'warn', text: `IDBFS save flush error: ${err}` });
+              this.#emit('bt:log', { level: 'warn', text: `IDBFS save flush error: ${err}` });
             }
             if (this._syncSavesAgain) {
               flush();
@@ -569,7 +569,7 @@ export class BT3Runtime extends EventTarget {
       onReadySignal();
     };
     mod.__bt3OnError = (msg) => {
-      this.#emit('bt3:error', { message: String(msg || 'Unknown engine error') });
+      this.#emit('bt:error', { message: String(msg || 'Unknown engine error') });
     };
     mod.__bt3OnTelemetry = (jsonText) => {
       try {
@@ -580,7 +580,7 @@ export class BT3Runtime extends EventTarget {
         data.assets = this.streamer.getStats();
         data.peers = this.netBridge.getPeerSummary();
         this._lastTelemetry = data;
-        this.#emit('bt3:telemetry', data);
+        this.#emit('bt:telemetry', data);
       } catch {}
     };
 
@@ -682,7 +682,7 @@ export class BT3Runtime extends EventTarget {
     } catch (err) {
       i32[idx + 3] = -1;
       i32[idx + 6] = 0;
-      this.#emit('bt3:log', { level: 'warn', text: `VFS [${rel}] -> ${err.message}` });
+      this.#emit('bt:log', { level: 'warn', text: `VFS [${rel}] -> ${err.message}` });
     }
 
     Atomics.store(i32, idx, 2);

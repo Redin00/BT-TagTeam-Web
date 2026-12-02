@@ -162,7 +162,7 @@ export class NetBridge {
 
   async #initiateWebRtc(targetId) {
     const peer = this.#ensurePeer(targetId);
-    const dc = peer.pc.createDataChannel('bt3-link', { ordered: false, maxRetransmits: 0 });
+    const dc = peer.pc.createDataChannel('bt-link', { ordered: false, maxRetransmits: 0 });
     this.#bindDataChannel(targetId, peer, dc);
 
     const offer = await peer.pc.createOffer();

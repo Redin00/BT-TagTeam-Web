@@ -1,7 +1,7 @@
-const STORAGE_SETTINGS_KEY = 'bt3_web_settings_v1';
-const STORAGE_AUDIO_KEY = 'bt3_web_audio_v1';
-const STORAGE_TOUCH_KEY = 'bt3_web_touch_v1';
-const STORAGE_GRAPHICS_KEY = 'bt3_web_graphics_v1';
+const STORAGE_SETTINGS_KEY = 'bt_web_settings_v1';
+const STORAGE_AUDIO_KEY = 'bt_web_audio_v1';
+const STORAGE_TOUCH_KEY = 'bt_web_touch_v1';
+const STORAGE_GRAPHICS_KEY = 'bt_web_graphics_v1';
 
 export const GRAPHICS_PRESETS = Object.freeze({
   performance: Object.freeze({

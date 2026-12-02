@@ -1,6 +1,6 @@
-# 🐉 Dragon Ball Z: Budokai Tenkaichi 3 — Tag Team Web
+# 🐉 Dragon Ball Z: Budokai Tenkaichi — Tag Team Web
 
-Play **Dragon Ball Z: Budokai Tenkaichi 3** with the **Tag Team** multiplayer mod directly in your browser — no external emulators, no manual ROM uploads for players, and built-in online rooms for 4–6+ simultaneous fighters.
+Play **Dragon Ball Z: Budokai Tenkaichi** with **Tag Team** multiplayer (including compatible community mods such as BT4) directly in your browser — no external emulators, no manual ROM uploads for players, and built-in online rooms for 4–6+ simultaneous fighters.
 
 > [!NOTE]
 > Looking for the deep technical breakdown (WebAssembly, `SharedArrayBuffer`, HTTP Range streaming, and WebRTC/WebSocket netcode)? Check out [ARCHITECTURE.md](./ARCHITECTURE.md).
@@ -62,9 +62,9 @@ Then open **`http://localhost:8080/`** in your browser (or `/harness/index.html`
 <details open>
 <summary><b>Option B — Full Game (Using Your Own USA ISO)</b></summary>
 
-1. **Extract your game data** from your legally owned USA copy (`SLUS_216.78`):
+1. **Extract your game data** from your legally owned USA ISO (`SLUS_216.78`):
    ```bash
-   7z x -y -o./gamedata/disc /path/to/DBZ_BT3_USA.iso DATA BIN SLUS_216.78
+   7z x -y -o./gamedata/disc /path/to/DBZ_BT_USA.iso DATA BIN SLUS_216.78
    ```
 2. **Prepare the assets for streaming:**
    ```bash
@@ -160,4 +160,4 @@ You can host the Web UI, multiplayer backend, and assets on **one domain** (behi
 > [!IMPORTANT]
 > **No ROMs, ISOs, or copyrighted game assets are included in this repository.** Users must provide their own legally obtained game files.
 
-The underlying engine in `engine/` is based on [`Tenkaichi3DecompAndroid`](https://github.com/dfdx047/Tenkaichi3DecompAndroid) (`BT3-Decompiled`) and is licensed under the **GNU AGPL-3.0** ([engine/LICENSE](./engine/LICENSE)).
+The underlying engine in `engine/` is based on [`Tenkaichi3DecompAndroid`](https://github.com/dfdx047/Tenkaichi3DecompAndroid) and is licensed under the **GNU AGPL-3.0** ([engine/LICENSE](./engine/LICENSE)).

@@ -372,7 +372,7 @@ export default function ControllerModal({
                       step="0.01"
                       value={profile.deadzone ?? 0.1}
                       onChange={(e) => onChangeProfile({ ...profile, deadzone: Number(e.target.value) })}
-                      className="bt3-slider w-full"
+                      className="bt-slider w-full"
                     />
                   </div>
                 </div>

@@ -76,11 +76,11 @@ export default function LobbyView({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="font-display text-lg sm:text-2xl tracking-wider uppercase text-[#F1F4F9] leading-none">
-                  BT3 TagTeam Web
+                  BT TagTeam Web
                 </h1>
               </div>
               <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-                Budokai Tenkaichi 3 · Tag Team Edition
+                Budokai Tenkaichi · Tag Team Edition
               </p>
             </div>
           </div>

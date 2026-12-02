@@ -48,15 +48,15 @@ function loadRootEnvConfig() {
     // Optional .env file
   }
   return {
-    cdnBaseUrl: process.env.BT3_CDN_URL ?? fileVars.BT3_CDN_URL ?? '',
-    netServiceUrl: process.env.BT3_NET_URL ?? fileVars.BT3_NET_URL ?? 'http://localhost:8787',
+    cdnBaseUrl: process.env.BT_CDN_URL ?? fileVars.BT_CDN_URL ?? '',
+    netServiceUrl: process.env.BT_NET_URL ?? fileVars.BT_NET_URL ?? 'http://localhost:8787',
   };
 }
 
-function bt3StaticAndIsolationPlugin() {
+function btStaticAndIsolationPlugin() {
   const staticPrefixes = ['/build/web/', '/runtime/', '/harness/'];
   return {
-    name: 'bt3-static-and-isolation',
+    name: 'bt-static-and-isolation',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -99,7 +99,7 @@ function bt3StaticAndIsolationPlugin() {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), bt3StaticAndIsolationPlugin()],
+  plugins: [react(), tailwindcss(), btStaticAndIsolationPlugin()],
   resolve: {
     alias: {
       '@runtime': path.resolve(REPO_ROOT, 'runtime'),
