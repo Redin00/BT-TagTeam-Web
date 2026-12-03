@@ -320,6 +320,44 @@ export default function LobbyView({
           </div>
         </section>
 
+        {/* System Requirements Strip */}
+        <section className="rounded-xl border border-[#262E3F] bg-[#0E121B]/90 backdrop-blur-xs px-4 py-3 sm:px-5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-tactical uppercase tracking-widest text-[#94A3B8]">
+              System Requirements (Recommended)
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('/faq')}
+              className="text-xs font-medium text-[#38BDF8] hover:underline"
+            >
+              Performance Tips →
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-md border border-[#262E3F] bg-[#131722] px-3 py-2">
+              <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Browser</div>
+              <div className="mt-0.5 text-xs font-semibold text-[#F1F4F9]">Chrome, Edge, or Firefox</div>
+              <div className="text-[11px] text-[#94A3B8]">Latest version with hardware acceleration</div>
+            </div>
+            <div className="rounded-md border border-[#262E3F] bg-[#131722] px-3 py-2">
+              <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Memory &amp; Storage</div>
+              <div className="mt-0.5 text-xs font-semibold text-[#F1F4F9]">8 GB+ RAM (16 GB for 5v5)</div>
+              <div className="text-[11px] text-[#94A3B8]">~1 GB free disk space for cached arenas</div>
+            </div>
+            <div className="rounded-md border border-[#262E3F] bg-[#131722] px-3 py-2">
+              <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">CPU &amp; Graphics</div>
+              <div className="mt-0.5 text-xs font-semibold text-[#F1F4F9]">4+ Core CPU · GTX 960/980+</div>
+              <div className="text-[11px] text-[#94A3B8]">Or modern iGPU with Performance preset</div>
+            </div>
+            <div className="rounded-md border border-[#262E3F] bg-[#131722] px-3 py-2">
+              <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Online Network</div>
+              <div className="mt-0.5 text-xs font-semibold text-[#F1F4F9]">Stable Broadband</div>
+              <div className="text-[11px] text-[#94A3B8]">Direct connection preferred (avoid VPNs)</div>
+            </div>
+          </div>
+        </section>
+
       </main>
 
       {/* Clean Page Footer Linking Separate Pages */}

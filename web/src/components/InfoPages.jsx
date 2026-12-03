@@ -49,6 +49,14 @@ const FAQ_ITEMS = [
     a: 'Yes. Rotating your device to landscape provides the widest game viewport with ergonomic left/right on-screen controls. You can also cycle touch controls between Auto, On, and Off from the top bar or Settings.',
   },
   {
+    q: 'What are the recommended device requirements?',
+    a: 'A modern desktop or laptop with a 4+ core CPU, at least 8 GB RAM (16 GB recommended for 5v5 Tag Team online battles), a dedicated GPU such as a GTX 960/980 or equivalent (or a modern integrated GPU with the Performance preset), ~1 GB of free browser storage for cached assets, and an up-to-date Chrome, Edge, or Firefox browser. Lighter devices or mobile phones may experience lower frame rates in 5v5 matches.',
+  },
+  {
+    q: 'How can I improve FPS or fix lag during intense battles?',
+    a: 'Open the Performance Overlay from the top-right bar during a match and switch the preset to Performance (or enable Light Battle Mode and Flat Fighters in the Advanced tab). For online play, avoid VPNs and keep only one game tab open so your device has enough memory and CPU headroom.',
+  },
+  {
     q: 'What should I do if the game fails to load or behaves unexpectedly?',
     a: 'Make sure you opened the page in a standard, up-to-date browser tab (Chrome, Edge, or Firefox) with a stable internet connection. If a file download was interrupted, open Settings, clear Downloaded Game Files, and reload the page.',
   },
