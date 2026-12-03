@@ -129,8 +129,9 @@ You can host the Web UI, multiplayer backend, and assets on **one domain** (behi
 > The Web UI **must** be served over HTTPS with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so WebAssembly pthreads (`SharedArrayBuffer`) work.
 
 ### 1. Web UI & Engine (Frontend)
-1. Build both the engine and the React UI:
+1. Install the WebAssembly toolchain (first time only) and build both the engine and the React UI:
    ```bash
+   ./tools/setup-toolchain.sh
    python3 engine/port/tools/wasm.py
    npm --prefix web install && npm --prefix web run build
    ```
