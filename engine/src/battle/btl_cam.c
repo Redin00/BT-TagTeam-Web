@@ -1054,7 +1054,11 @@ found:  actor=TagFusion_Owner(actor);
       TagNet_CameraNote(role,own,actor,shared,role>=0&&role<TN_PLAYERS?TagTeam_ViewActor(role):-1,onlineSavedSingle,BtlCam_GetPriorityView()); }
     { extern void Port_TagViewTrace(s32,s32,s32,s32,s32,s32,s32);
       Port_TagViewTrace(role,actor,TagTeam_ControlActor(role),TagTeam_CameraCount(),shared,nativeSharedActor,TagNet_IsPractice()); }
-    if(shared)nativeViews[0]=*gBtlCam->cur;
+    if(shared) {
+        nativeViews[0]=*gBtlCam->cur;
+        /* Preserve shared gDemoCam view (stage/character intros, win cuts) instead of host gameplay view. */
+        if(DemoCam_IsActive() && onlineSavedMatrix!=NULL) nativeViews[0].view=*onlineSavedMatrix;
+    }
     else {
         for(i=0;i<TagTeam_CameraCount();i++)if(TagTeam_ViewActor(i)==actor){view=i;break;}
         nativeViews[0]=nativeViews[view];
