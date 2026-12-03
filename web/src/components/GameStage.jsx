@@ -158,6 +158,7 @@ export default function GameStage({
       glare: graphics.glare ?? 60,
       sharpBlur: graphics.sharpBlur !== false,
       hudLayout: graphics.hudLayout ?? 0,
+      wide: graphics.wide !== false,
     });
   }, [graphics]);
 
@@ -259,6 +260,7 @@ export default function GameStage({
             glare: graphics.glare ?? 60,
             sharpBlur: graphics.sharpBlur !== false,
             hudLayout: graphics.hudLayout ?? 0,
+            wide: graphics.wide !== false,
           });
         }
 

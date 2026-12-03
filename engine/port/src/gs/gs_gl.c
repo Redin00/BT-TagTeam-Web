@@ -1360,6 +1360,19 @@ static void present_picture(int best) {
         int sw, sh;
         SDL_GetWindowSize(sWindow, &sw, &sh);
         SDL_GetWindowSizeInPixels(sWindow, &sw, &sh); /* the drawable's real pixels (differs from the window on HiDPI / fullscreen) */
+#ifdef __EMSCRIPTEN__
+        web_clamp_size(&sw, &sh);
+        EM_ASM({
+            var ctx = GL.currentContext;
+            if (ctx && ctx.GLctx && ctx.GLctx.canvas) {
+                var oc = ctx.GLctx.canvas;
+                if ((oc.width | 0) !== $0 || (oc.height | 0) !== $1) {
+                    oc.width = $0;
+                    oc.height = $1;
+                }
+            }
+        }, sw, sh);
+#endif
         glViewport(0, 0, sw, sh);
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);

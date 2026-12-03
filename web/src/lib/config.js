@@ -47,6 +47,7 @@ export const GRAPHICS_PRESETS = Object.freeze({
 
 export const DEFAULT_GRAPHICS = Object.freeze({
   ...GRAPHICS_PRESETS.quality,
+  wide: true,
   miniHud: false,
 });
 

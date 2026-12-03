@@ -397,13 +397,14 @@ export class BTRuntime extends EventTarget {
     glare = 60,
     sharpBlur = true,
     hudLayout = 0,
+    wide = true,
   } = {}) {
     if (!this.module) return;
     try {
       this.module.ccall(
         'WebBT3_SetGraphics',
         null,
-        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
         [
           scale4 | 0,
           tagLite ? 1 : 0,
@@ -416,6 +417,7 @@ export class BTRuntime extends EventTarget {
           sharpBlur ? 1 : 0,
           hudLayout | 0,
           tagFlat ? 1 : 0,
+          wide !== false ? 1 : 0,
         ]
       );
     } catch {
@@ -901,13 +903,23 @@ export class BTRuntime extends EventTarget {
 
   #initPresenter() {
     if (!this.canvas) return;
-    try {
-      const bmpCtx = this.canvas.getContext('bitmaprenderer');
-      if (bmpCtx) {
-        this._presentBitmapCtx = bmpCtx;
-        return;
-      }
-    } catch {}
+    // Chromium leaks native renderer memory on Worker OffscreenCanvas.transferToImageBitmap()
+    // transferred via postMessage; use the WebGL2 mailbox presenter on Chromium-based browsers.
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const isChromium =
+      /Chrom(?:e|ium)\/|Edg\/|OPR\/|Brave\//i.test(ua) ||
+      (typeof navigator !== 'undefined' &&
+        Array.isArray(navigator.userAgentData?.brands) &&
+        navigator.userAgentData.brands.some((b) => /Chromium|Google Chrome|Microsoft Edge/i.test(b.brand)));
+    if (!isChromium) {
+      try {
+        const bmpCtx = this.canvas.getContext('bitmaprenderer');
+        if (bmpCtx) {
+          this._presentBitmapCtx = bmpCtx;
+          return;
+        }
+      } catch {}
+    }
     const gl = this.canvas.getContext('webgl2', {
       alpha: false,
       depth: false,

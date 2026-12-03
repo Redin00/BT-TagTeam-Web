@@ -678,6 +678,12 @@ export function PerformancePopover({
           {/* Core Toggles */}
           <div className="space-y-1.5">
             <ToggleRow
+              label="Widescreen (16:9)"
+              hint="Expands 3D camera view; off uses classic 4:3"
+              checked={graphics.wide !== false}
+              onChange={(val) => onChangeGraphics({ ...graphics, wide: val })}
+            />
+            <ToggleRow
               label="Light Battle Mode"
               hint="Cuts heavy effects in Tag Team fights"
               checked={Boolean(graphics.tagLite)}

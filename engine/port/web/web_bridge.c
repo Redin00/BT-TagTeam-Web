@@ -40,6 +40,7 @@ static int sGfxGlow = 60;
 static int sGfxGlare = 60;
 static int sGfxSharpBlur = 1;
 static int sGfxHudLayout = 0;
+static int sGfxWide = 1;
 
 /* External engine functions */
 extern void Port_SettingSave(const char *name, int value);
@@ -127,6 +128,7 @@ void WebBT3_Configure(const char *netServiceUrl, const char *playerName, int tou
     setenv("BT3_GS", "gpu", 1);
     setenv("BT3_GPU_API", "gl", 1);
     setenv("BT3_TAG_TEAM", "1", 1);
+    setenv("BT3_WIDE", "1", 1);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -223,7 +225,7 @@ void WebBT3_ToggleOverlay(void) {
 EMSCRIPTEN_KEEPALIVE
 void WebBT3_SetGraphics(int scale4, int tagLite, int frameSkip, int fxOff,
                         int smoothMotion, int smooth2d, int glow, int glare,
-                        int sharpBlur, int hudLayout, int tagFlat) {
+                        int sharpBlur, int hudLayout, int tagFlat, int wide) {
     if (scale4 < 4) scale4 = 4;
     if (scale4 > 16) scale4 = 16;
     if (smoothMotion < 0) smoothMotion = 0;
@@ -245,6 +247,7 @@ void WebBT3_SetGraphics(int scale4, int tagLite, int frameSkip, int fxOff,
     sGfxSharpBlur = sharpBlur != 0;
     sGfxHudLayout = hudLayout;
     sGfxTagFlat = tagFlat != 0;
+    sGfxWide = wide != 0;
     __atomic_store_n(&sGfxPending, 1, __ATOMIC_RELEASE);
 }
 
@@ -263,6 +266,7 @@ void WebBT3_ApplyPendingGraphics(void) {
     v.glare = sGfxGlare;
     v.sharpBlur = sGfxSharpBlur;
     v.hudLayout = sGfxHudLayout;
+    v.aspectMilli = sGfxWide ? 1778 : 1333;
     GsGpu_SetSettings(&v);
     {
         extern int gsInterp;
