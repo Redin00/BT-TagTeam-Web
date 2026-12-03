@@ -12,6 +12,9 @@ import http from 'node:http';
 const ROOM_IDLE = 300;
 const MEMBER_IDLE = 45;
 const WEBRTC_SIGNAL_MAGIC = 0xFE;
+const WS_KEEPALIVE_MAGIC = 0xFD;
+const WS_PING_MS = 20000;
+const WS_MAX_BACKPRESSURE = 256 * 1024;
 
 function randomKey() {
   return crypto.randomBytes(16).toString('hex');
@@ -63,18 +66,39 @@ function encodeWsBinary(payload) {
 }
 
 function createWsClient(socket, onMessage, onClose) {
+  socket.setNoDelay(true);
+  socket.setKeepAlive(true, 15000);
+
   let recv = Buffer.alloc(0);
+  let fragChunks = null;
   let closed = false;
+
+  const pingTimer = setInterval(() => {
+    if (!closed && !socket.destroyed && socket.writableLength < WS_MAX_BACKPRESSURE) {
+      // RFC 6455 Ping frame (FIN=1, opcode=0x9, len=0)
+      socket.write(Buffer.from([0x89, 0x00]));
+    }
+  }, WS_PING_MS);
+  if (typeof pingTimer.unref === 'function') pingTimer.unref();
+
+  const cleanup = () => {
+    clearInterval(pingTimer);
+    if (!closed) {
+      closed = true;
+      onClose();
+    }
+  };
 
   const client = {
     send(data) {
-      if (!closed && !socket.destroyed) {
+      if (!closed && !socket.destroyed && socket.writableLength < WS_MAX_BACKPRESSURE) {
         socket.write(encodeWsBinary(data));
       }
     },
     close(code = 1000) {
       if (closed) return;
       closed = true;
+      clearInterval(pingTimer);
       const frame = Buffer.alloc(4);
       frame[0] = 0x88;
       frame[1] = 2;
@@ -88,6 +112,7 @@ function createWsClient(socket, onMessage, onClose) {
     while (recv.length >= 2) {
       const b0 = recv[0];
       const b1 = recv[1];
+      const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0F;
       const masked = (b1 & 0x80) !== 0;
       let len = b1 & 0x7F;
@@ -101,6 +126,11 @@ function createWsClient(socket, onMessage, onClose) {
         if (recv.length < 10) return;
         len = Number(recv.readBigUInt64BE(2));
         pos = 10;
+      }
+      if (len > 65536) {
+        client.close(1009);
+        cleanup();
+        return;
       }
       if (masked && recv.length < pos + 4) return;
       const maskKey = masked ? recv.subarray(pos, pos + 4) : null;
@@ -118,33 +148,42 @@ function createWsClient(socket, onMessage, onClose) {
 
       if (opcode === 0x8) {
         client.close();
-        onClose();
+        cleanup();
         return;
       }
       if (opcode === 0x9) {
         // Pong
-        const pong = Buffer.concat([Buffer.from([0x8A, payload.length < 126 ? payload.length : 0]), payload.length < 126 ? payload : Buffer.alloc(0)]);
+        const pong = Buffer.concat([
+          Buffer.from([0x8A, payload.length < 126 ? payload.length : 0]),
+          payload.length < 126 ? payload : Buffer.alloc(0),
+        ]);
         if (!socket.destroyed) socket.write(pong);
         continue;
       }
+      if (opcode === 0xA) {
+        // Pong response to our server Ping
+        continue;
+      }
       if (opcode === 0x2 || opcode === 0x1) {
-        onMessage(new Uint8Array(payload));
+        if (fin) {
+          fragChunks = null;
+          onMessage(new Uint8Array(payload));
+        } else {
+          fragChunks = [payload];
+        }
+      } else if (opcode === 0x0 && fragChunks) {
+        fragChunks.push(payload);
+        if (fin) {
+          const full = Buffer.concat(fragChunks);
+          fragChunks = null;
+          onMessage(new Uint8Array(full));
+        }
       }
     }
   });
 
-  socket.on('close', () => {
-    if (!closed) {
-      closed = true;
-      onClose();
-    }
-  });
-  socket.on('error', () => {
-    if (!closed) {
-      closed = true;
-      onClose();
-    }
-  });
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
   return client;
 }
 
@@ -372,6 +411,14 @@ export function createTagNetLocalServer() {
     const client = createWsClient(
       socket,
       (bytes) => {
+        if (bytes.length === 0) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        room.touched = nowSec;
+        if (!who.owner && who.member) who.member.touched = nowSec;
+        if (bytes[0] === WS_KEEPALIVE_MAGIC) {
+          client.send(new Uint8Array([WS_KEEPALIVE_MAGIC]));
+          return;
+        }
         if (bytes.length < 2) return;
         if (bytes[0] === WEBRTC_SIGNAL_MAGIC) {
           if (bytes.length > 16384 || bytes.length < 3) return;

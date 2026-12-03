@@ -2080,6 +2080,7 @@ static unsigned arbStat[TN_PLAYERS][8],arbMute[TN_PLAYERS]; /* on time, shifted,
 static int arb_on(void) {
     if(arbEnv<0) {
         arbEnv=getenv("BT3_TAG_NOARB")==NULL;
+        arbK=ROLLBACK==0?0:3;
         if(getenv("BT3_TAG_ARB_K"))arbK=SDL_clamp(atoi(getenv("BT3_TAG_ARB_K")),0,6);
         if(getenv("BT3_TAG_ARB_MAXDELAY"))arbMaxDelay=SDL_clamp(atoi(getenv("BT3_TAG_ARB_MAXDELAY")),DELAY,60);
     }
@@ -2129,17 +2130,21 @@ static void arb_guest_send(int force) {
     {unsigned lo=~0u;for(p=0;p<TN_PLAYERS;p++)if(have[p]<lo)lo=have[p];put32(b+k,lo);k+=4;
      for(p=0;p<TN_PLAYERS;p++){unsigned dd=have[p]-lo;b[k++]=(unsigned char)(dd>255?255:dd);}}
     b[k++]=(unsigned char)arbSlowMe; /* (0, or how far behind this phone that cannot keep up is) */
-    put32(b+k,first);b[k+4]=(unsigned char)n;b[k+5]=(unsigned char)(first>0);k+=6;
-    /* (each proposal: a byte, bit 7 the pad changed, bits 0-6 the stamp's distance from the previous one, 127: the stamp
-       follows; then what differs. The previous one of the first: proposal first-1, which the host has (first is what it
-       acknowledged); the very first proposal: its stamp and its pad whole) */
-    for(i=0;i<n;i++) {
-        unsigned st=propStampOf[(first+i)%RING];const unsigned char *pd=propPadOf[(first+i)%RING];
-        if(!i && !first){put32(b+k,st);memcpy(b+k+4,pd,PAD);k+=4+PAD;continue;}
-        {unsigned ps=propStampOf[(first+i-1)%RING],dd=st-ps;const unsigned char *pp=propPadOf[(first+i-1)%RING];int ch=memcmp(pd,pp,PAD)!=0;
-         b[k++]=(unsigned char)((ch?128:0)|(dd>=1 && dd<127?dd:127));if(!(dd>=1 && dd<127)){put32(b+k,st);k+=4;}
-         if(ch)k+=pad_put(b+k,pp,pd);}
-    }
+    {unsigned cntPos=k+4,sentCnt=0;
+     put32(b+k,first);b[cntPos]=(unsigned char)n;b[k+5]=(unsigned char)(first>0);k+=6;
+     /* (each proposal: a byte, bit 7 the pad changed, bits 0-6 the stamp's distance from the previous one, 127: the stamp
+        follows; then what differs. The previous one of the first: proposal first-1, which the host has (first is what it
+        acknowledged); the very first proposal: its stamp and its pad whole) */
+     for(i=0;i<n;i++) {
+         unsigned st=propStampOf[(first+i)%RING];const unsigned char *pd=propPadOf[(first+i)%RING];
+         if(k+30>1090)break;
+         if(!i && !first){put32(b+k,st);memcpy(b+k+4,pd,PAD);k+=4+PAD;sentCnt++;continue;}
+         {unsigned ps=propStampOf[(first+i-1)%RING],dd=st-ps;const unsigned char *pp=propPadOf[(first+i-1)%RING];int ch=memcmp(pd,pp,PAD)!=0;
+          b[k++]=(unsigned char)((ch?128:0)|(dd>=1 && dd<127?dd:127));if(!(dd>=1 && dd<127)){put32(b+k,st);k+=4;}
+          if(ch)k+=pad_put(b+k,pp,pd);}
+         sentCnt++;
+     }
+     b[cntPos]=(unsigned char)sentCnt;}
     dgram_send(&peers[0],TN_PROPOSE,b,k);arbLastSend=now;
 }
 /* (guest) every 30 blanks: the host's measure of how early this player's proposals come (slack, blanks before the
@@ -2208,7 +2213,7 @@ static void arb_commit(int r,unsigned at,const unsigned char *pad) {
 static int arb_heard_any(void) {
     int i;Uint64 now=SDL_GetTicks();
     for(i=0;i<PEERS;i++){Peer *q=&peers[i];int r=q->role;
-        if(q->hello && r>=0 && r<TN_PLAYERS && r!=role && (input_mask()&(1u<<r)) && now-arbLastIn[r]<100)return 1;}
+        if(q->hello && r>=0 && r<TN_PLAYERS && r!=role && (input_mask()&(1u<<r)) && now-arbLastIn[r]<250)return 1;}
     return 0;
 }
 static void arb_commit_player(int r) {
@@ -2252,7 +2257,7 @@ static void arb_recv_propose(Peer *q,const unsigned char *d,unsigned n) {
     }
     if(at_!=n)return;
     {int q2;if(!arb_heard_any())for(q2=0;q2<TN_PLAYERS;q2++)arbMute[q2]=frame+30;
-     if(SDL_GetTicks()-arbLastIn[r]>=100)arbMute[r]=frame+30;}
+     if(SDL_GetTicks()-arbLastIn[r]>=250)arbMute[r]=frame+30;}
     arbLastIn[r]=SDL_GetTicks();
     for(i=0;i<cnt;i++) {
         unsigned seq=first+i,stamp=st_[i];

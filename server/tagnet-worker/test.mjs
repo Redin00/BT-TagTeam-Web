@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import net from 'node:net';
 import { createTagNetLocalServer } from './local-server.mjs';
 
 async function post(base, path, body) {
@@ -113,6 +115,44 @@ async function run() {
     assert.equal(sigAtHost[0], 0xFE);
     assert.equal(sigAtHost[1], guests[0].id);
     assert.equal(JSON.parse(new TextDecoder().decode(sigAtHost.subarray(2))).type, 'answer');
+
+    // 8b. Keepalive 0xFD echo
+    wsGuests[0].send(new Uint8Array([0xFD]));
+    const kaEcho = await wsGuests[0].recv();
+    assert.deepEqual(kaEcho, new Uint8Array([0xFD]));
+
+    // 8c. Fragmented WebSocket binary frame (FIN=0 + continuation FIN=1) from Guest 1 -> Host
+    await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+        const wsKey = crypto.randomBytes(16).toString('base64');
+        sock.write(
+          `GET /v1/ws?code=${code}&key=${guests[0].key} HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          `Upgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      const makeMaskedFrame = (firstByte, data) => {
+        const mask = Buffer.from([1, 2, 3, 4]);
+        const head = Buffer.from([firstByte, 0x80 | data.length, ...mask]);
+        const masked = Buffer.from(data.map((b, i) => b ^ mask[i & 3]));
+        return Buffer.concat([head, masked]);
+      };
+      let upgraded = false;
+      sock.on('data', (chunk) => {
+        if (!upgraded && chunk.toString('utf8').includes('101 Switching Protocols')) {
+          upgraded = true;
+          sock.write(makeMaskedFrame(0x02, Buffer.from([0x54, 0x47, 0x4C])));
+          sock.write(makeMaskedFrame(0x80, Buffer.from([0x31, 0xDE, 0xAD])));
+          sock.end();
+          resolve();
+        }
+      });
+      sock.on('error', reject);
+    });
+    const fragAtHost = await wsHost.recv();
+    assert.equal(fragAtHost[0], guests[0].id);
+    assert.deepEqual(fragAtHost.subarray(1), new Uint8Array([0x54, 0x47, 0x4C, 0x31, 0xDE, 0xAD]));
 
     // 9. Host leaves -> room closes
     const left = await post(base, '/v1/leave', { code, key: host.json.key });

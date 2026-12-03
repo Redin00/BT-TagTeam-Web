@@ -590,10 +590,16 @@ static void take_ack(Conn *c, uint32_t ack, uint32_t sack) {
            the time from the first sending counts: longer than the truth, so the next pieces go once and are
            measured exactly. */
         if (p->used && (p->tries == 1 || now - c->lastSample > 2000)) {
+            int first = (c->lastSample == 0);
             int rtt = (int)(now - (p->tries == 1 ? p->sentAt : p->firstAt)), err = rtt - c->srtt;
             c->lastSample = now;
-            c->srtt = (c->srtt * 7 + rtt) / 8;
-            c->rttvar = (c->rttvar * 3 + (err < 0 ? -err : err)) / 4;
+            if (first) {
+                c->srtt = rtt;
+                c->rttvar = rtt > 2 ? rtt / 2 : 1;
+            } else {
+                c->srtt = (c->srtt * 7 + rtt) / 8;
+                c->rttvar = (c->rttvar * 3 + (err < 0 ? -err : err)) / 4;
+            }
             /* (round trip + 4 x its variation, as TCP: twice the round trip made every lost input wait far longer
                than the rollback window, the match held still meanwhile) */
             c->rto = SDL_clamp(c->srtt + SDL_max(4 * c->rttvar, c->srtt / 4) + 10, 60, 1000); /* (a quarter of the round trip at least: a steady relay's spread is near 0) */
