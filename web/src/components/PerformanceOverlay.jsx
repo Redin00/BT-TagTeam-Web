@@ -643,15 +643,15 @@ export function PerformancePopover({
             <div>
               <div className="mb-1 flex justify-between text-[10px] font-tactical uppercase tracking-wider text-[#CBD5E1]">
                 <span>Glow Intensity</span>
-                <span className="font-mono text-white">{graphics.glow ?? 60}%</span>
+                <span className="font-mono text-white">{graphics.glow ?? 25}%</span>
               </div>
               <input
                 type="range"
                 aria-label="Glow Intensity"
                 min="0"
                 max="200"
-                step="10"
-                value={graphics.glow ?? 60}
+                step="5"
+                value={graphics.glow ?? 25}
                 onChange={(e) => onChangeGraphics({ ...graphics, glow: Number(e.target.value) })}
                 className="bt-slider w-full"
               />
@@ -660,15 +660,15 @@ export function PerformancePopover({
             <div>
               <div className="mb-1 flex justify-between text-[10px] font-tactical uppercase tracking-wider text-[#CBD5E1]">
                 <span>Sky Glare</span>
-                <span className="font-mono text-white">{graphics.glare ?? 60}%</span>
+                <span className="font-mono text-white">{graphics.glare ?? 15}%</span>
               </div>
               <input
                 type="range"
                 aria-label="Sky Glare"
                 min="0"
                 max="200"
-                step="10"
-                value={graphics.glare ?? 60}
+                step="5"
+                value={graphics.glare ?? 15}
                 onChange={(e) => onChangeGraphics({ ...graphics, glare: Number(e.target.value) })}
                 className="bt-slider w-full"
               />

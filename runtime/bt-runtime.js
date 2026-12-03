@@ -1057,21 +1057,19 @@ export class BTRuntime extends EventTarget {
       let ry = slot === 0 ? this._virtualAxes.ry : 128;
       if (gp && gp.connected) {
         connected++;
-        const b = gp.buttons;
+        const norm = readNormalizedGamepad(gp);
         for (const [idxStr, bit] of Object.entries(this._gamepadMap)) {
           const idx = Number(idxStr);
-          const btn = b[idx];
+          const btn = norm.buttons[idx];
           if (!btn) continue;
-          const analogTrig = (idx === 6 || idx === 7) && (btn.value ?? 0) > 0.35;
-          if (btn.pressed || analogTrig) {
+          const threshold = idx === 6 || idx === 7 ? 0.25 : 0.35;
+          if (btn.pressed || btn.value > threshold) {
             mask |= bit;
           }
         }
         const dz = this._deadzone;
-        const gLx = axisToByte(gp.axes[0] ?? 0, dz);
-        const gLy = axisToByte(gp.axes[1] ?? 0, dz);
-        const gRx = axisToByte(gp.axes[2] ?? 0, dz);
-        const gRy = axisToByte(gp.axes[3] ?? 0, dz);
+        const [gLx, gLy] = stickAxesToBytes(norm.axes[0], norm.axes[1], dz);
+        const [gRx, gRy] = stickAxesToBytes(norm.axes[2], norm.axes[3], dz);
         if (slot !== 0 || (lx === 128 && ly === 128)) {
           lx = gLx;
           ly = gLy;
@@ -1095,9 +1093,79 @@ function clampByte(v) {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
-function axisToByte(v, deadzone = 0.1) {
-  const dead = Math.abs(v) < deadzone ? 0 : v;
-  return clampByte((dead + 1) * 127.5);
+/**
+ * Matches `gs_input.c` `game_byte` / `stick_bytes`: skips the PS2 engine's inner 39% deadzone
+ * (`PAD_STICK_DEADZONE = 50`) so Xbox and PlayStation thumbsticks respond immediately outside `deadzone`.
+ */
+function gameByte(v) {
+  const a = Math.abs(v) * 77.5;
+  if (a < 0.25) return 0x80;
+  const k = Math.max(0, Math.min(77, Math.trunc(a)));
+  return v > 0 ? 178 + k : 77 - k;
+}
+
+function stickAxesToBytes(fx, fy, deadzone = 0.1) {
+  const m = Math.hypot(fx, fy);
+  if (m <= deadzone || m <= 0) return [0x80, 0x80];
+  const out = (Math.min(1, m) - deadzone) / (1 - deadzone);
+  return [gameByte((fx / m) * out), gameByte((fy / m) * out)];
+}
+
+/**
+ * Normalizes a browser `Gamepad` (both `standard` W3C mapping and non-standard Linux/Firefox
+ * Xbox/XInput layouts with axis-mapped LT/RT and D-pad hats) into 16 standard button slots + 4 stick axes.
+ */
+export function readNormalizedGamepad(gp) {
+  const rawBtns = gp?.buttons || [];
+  const rawAxes = gp?.axes || [];
+  const buttons = new Array(Math.max(16, rawBtns.length));
+  for (let i = 0; i < buttons.length; i++) {
+    const b = rawBtns[i];
+    buttons[i] = b ? { pressed: Boolean(b.pressed), value: Number(b.value ?? (b.pressed ? 1 : 0)) } : { pressed: false, value: 0 };
+  }
+
+  let lx = rawAxes[0] ?? 0;
+  let ly = rawAxes[1] ?? 0;
+  let rx = rawAxes[2] ?? 0;
+  let ry = rawAxes[3] ?? 0;
+
+  if (gp && gp.mapping !== 'standard') {
+    const hasButtons67 = buttons[6].pressed || buttons[6].value > 0 || buttons[7].pressed || buttons[7].value > 0;
+    if (rawAxes.length >= 8) {
+      // Linux xpad / Xbox Bluetooth layout: [LX, LY, LT(-1..1), RX, RY, RT(-1..1), HatX, HatY]
+      rx = rawAxes[3] ?? 0;
+      ry = rawAxes[4] ?? 0;
+      if (!hasButtons67) {
+        const lt = Math.max(0, Math.min(1, ((rawAxes[2] ?? -1) + 1) * 0.5));
+        const rt = Math.max(0, Math.min(1, ((rawAxes[5] ?? -1) + 1) * 0.5));
+        buttons[6] = { pressed: lt > 0.25, value: lt };
+        buttons[7] = { pressed: rt > 0.25, value: rt };
+      }
+      const hx = rawAxes[6] ?? 0;
+      const hy = rawAxes[7] ?? 0;
+      if (hy < -0.5) buttons[12] = { pressed: true, value: 1 };
+      if (hy > 0.5) buttons[13] = { pressed: true, value: 1 };
+      if (hx < -0.5) buttons[14] = { pressed: true, value: 1 };
+      if (hx > 0.5) buttons[15] = { pressed: true, value: 1 };
+    } else if (rawAxes.length === 6 && !hasButtons67) {
+      // 6-axis non-standard layout without D-pad axes
+      if ((rawAxes[2] ?? 0) < -0.75 && (rawAxes[5] ?? 0) < -0.75) {
+        rx = rawAxes[3] ?? 0;
+        ry = rawAxes[4] ?? 0;
+        const lt = Math.max(0, Math.min(1, ((rawAxes[2] ?? -1) + 1) * 0.5));
+        const rt = Math.max(0, Math.min(1, ((rawAxes[5] ?? -1) + 1) * 0.5));
+        buttons[6] = { pressed: lt > 0.25, value: lt };
+        buttons[7] = { pressed: rt > 0.25, value: rt };
+      } else {
+        const lt = Math.max(0, Math.min(1, ((rawAxes[4] ?? -1) + 1) * 0.5));
+        const rt = Math.max(0, Math.min(1, ((rawAxes[5] ?? -1) + 1) * 0.5));
+        buttons[6] = { pressed: lt > 0.25, value: lt };
+        buttons[7] = { pressed: rt > 0.25, value: rt };
+      }
+    }
+  }
+
+  return { buttons, axes: [lx, ly, rx, ry] };
 }
 
 function readU32Ring(u8, dataPtr, cap, off) {

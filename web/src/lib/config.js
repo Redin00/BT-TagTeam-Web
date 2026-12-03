@@ -12,8 +12,8 @@ export const GRAPHICS_PRESETS = Object.freeze({
     fxOff: 112,
     smoothMotion: 0,
     smooth2d: true,
-    glow: 40,
-    glare: 40,
+    glow: 10,
+    glare: 10,
     sharpBlur: false,
     hudLayout: 0,
   }),
@@ -25,8 +25,8 @@ export const GRAPHICS_PRESETS = Object.freeze({
     fxOff: 112,
     smoothMotion: 0,
     smooth2d: true,
-    glow: 60,
-    glare: 60,
+    glow: 20,
+    glare: 15,
     sharpBlur: true,
     hudLayout: 0,
   }),
@@ -38,8 +38,8 @@ export const GRAPHICS_PRESETS = Object.freeze({
     fxOff: 0,
     smoothMotion: 0,
     smooth2d: true,
-    glow: 60,
-    glare: 60,
+    glow: 25,
+    glare: 15,
     sharpBlur: true,
     hudLayout: 0,
   }),
@@ -166,10 +166,19 @@ export function loadGraphicsSettings() {
     if (fxOff === null) {
       fxOff = typeof parsed?.heavyFx === 'boolean' ? graphicsToFxOff(parsed.heavyFx) : DEFAULT_GRAPHICS.fxOff;
     }
-    const glow = Number(parsed?.glow);
-    const glare = Number(parsed?.glare);
+    const glowRaw = Number(parsed?.glow);
+    const glareRaw = Number(parsed?.glare);
     const hud = Number(parsed?.hudLayout);
+    // Upgrade legacy 60/60 (or 40/40 performance) untouched glare/glow defaults to the reduced non-blinding defaults.
+    const isLegacyV1 = parsed?.v !== 2;
+    let glow = Number.isFinite(glowRaw) ? Math.max(0, Math.min(200, Math.round(glowRaw))) : DEFAULT_GRAPHICS.glow;
+    let glare = Number.isFinite(glareRaw) ? Math.max(0, Math.min(200, Math.round(glareRaw))) : DEFAULT_GRAPHICS.glare;
+    if (isLegacyV1 && ((glow === 60 && glare === 60) || (glow === 40 && glare === 40))) {
+      glow = parsed?.tagLite ? GRAPHICS_PRESETS.performance.glow : DEFAULT_GRAPHICS.glow;
+      glare = parsed?.tagLite ? GRAPHICS_PRESETS.performance.glare : DEFAULT_GRAPHICS.glare;
+    }
     return {
+      v: 2,
       scale4: ALLOWED_SCALES.has(s4) ? s4 : DEFAULT_GRAPHICS.scale4,
       tagLite: typeof parsed?.tagLite === 'boolean' ? parsed.tagLite : DEFAULT_GRAPHICS.tagLite,
       tagFlat: typeof parsed?.tagFlat === 'boolean' ? parsed.tagFlat : DEFAULT_GRAPHICS.tagFlat,
@@ -177,10 +186,11 @@ export function loadGraphicsSettings() {
       fxOff,
       smoothMotion: parsed?.smoothMotion ? 1 : 0,
       smooth2d: typeof parsed?.smooth2d === 'boolean' ? parsed.smooth2d : DEFAULT_GRAPHICS.smooth2d,
-      glow: Number.isFinite(glow) ? Math.max(0, Math.min(200, Math.round(glow))) : DEFAULT_GRAPHICS.glow,
-      glare: Number.isFinite(glare) ? Math.max(0, Math.min(200, Math.round(glare))) : DEFAULT_GRAPHICS.glare,
+      glow,
+      glare,
       sharpBlur: typeof parsed?.sharpBlur === 'boolean' ? parsed.sharpBlur : DEFAULT_GRAPHICS.sharpBlur,
       hudLayout: hud === 0 || hud === 1 || hud === 2 ? hud : DEFAULT_GRAPHICS.hudLayout,
+      wide: typeof parsed?.wide === 'boolean' ? parsed.wide : DEFAULT_GRAPHICS.wide,
       miniHud: Boolean(parsed?.miniHud),
     };
   } catch {
@@ -190,7 +200,7 @@ export function loadGraphicsSettings() {
 
 export function saveGraphicsSettings(gfx) {
   try {
-    localStorage.setItem(STORAGE_GRAPHICS_KEY, JSON.stringify(gfx));
+    localStorage.setItem(STORAGE_GRAPHICS_KEY, JSON.stringify({ ...gfx, v: 2 }));
   } catch {
     // Ignore quota errors
   }

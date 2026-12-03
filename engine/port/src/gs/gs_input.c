@@ -278,6 +278,9 @@ int PortInput_Hotkey(const SDL_Event *ev) {
         sPadsStale = 1;
         return 0;
     }
+#ifdef __EMSCRIPTEN__
+    return 0;
+#endif
     if (ev->type == SDL_EVENT_GAMEPAD_BUTTON_UP &&
         (ev->gbutton.button == SDL_GAMEPAD_BUTTON_START || ev->gbutton.button == SDL_GAMEPAD_BUTTON_BACK)) {
         sComboLatch = 0;
@@ -696,6 +699,9 @@ static SDL_Gamepad *pad_id(int id) {
    one way the on-screen controller can open the window (its buttons are not SDL events), and a physical pad whose
    second button's "down" event was lost still counts. Once per press of the two, with the events' latch. */
 int PortInput_ComboPoll(void) {
+#ifdef __EMSCRIPTEN__
+    return 0;
+#else
     int touchStart = (sTouchButtons & 0x0008u) != 0, touchSelect = (sTouchButtons & 0x0001u) != 0;
     int padStart = 0, padSelect = 0, padBoth = 0, k;
     pthread_once(&sLoadOnce, load);
@@ -733,6 +739,7 @@ int PortInput_ComboPoll(void) {
         return 1;
     }
     return 0;
+#endif
 }
 
 /* Controllers SDL does not know (many cheap wireless ones, the PS2 controller adapters): the automatic set-up
@@ -1921,7 +1928,12 @@ static int pad_read(int socket, unsigned char *data) {
         }
     }
     /* (the settings window is worked with the controller too while it is open: nothing of it for the game) */
+#ifdef __EMSCRIPTEN__
+    int webActive = (socket >= 0 && socket < 4 && sWebPad[socket].active);
+    g = (gPortInputCapture || gPortOverlayOpen || sSwallow || webActive) ? NULL : pad_of(socket);
+#else
     g = gPortInputCapture || gPortOverlayOpen || sSwallow ? NULL : pad_of(socket);
+#endif
     if (g != NULL) {
         for (a = 0; a < PORT_PAD_BUTTONS; a++) {
             int src = sPadBtn[socket][a];
@@ -1954,7 +1966,11 @@ static int pad_read(int socket, unsigned char *data) {
     }
     /* the settings window takes the keyboard while it is open, and the online chat while a line is typed (the
        controller still plays then) */
+#ifdef __EMSCRIPTEN__
+    if (!gPortOverlayOpen && !gPortChatTyping && !sKeySwallow && !webActive) {
+#else
     if (!gPortOverlayOpen && !gPortChatTyping && !sKeySwallow) {
+#endif
         const bool *ks = SDL_GetKeyboardState(NULL);
         int keyProfile=sSeatsActive?sSeats.device[socket]<0&&sSeats.device[socket]>=-4?-sSeats.device[socket]-1:-1:socket;
         static const int noKeys[PORT_ACTIONS]={0};
@@ -1980,16 +1996,12 @@ static int pad_read(int socket, unsigned char *data) {
     }
     btn |= script_buttons(socket);
 #ifdef __EMSCRIPTEN__
-    if (socket >= 0 && socket < 4 && sWebPad[socket].active && !gPortInputCapture) {
+    if (webActive && !gPortInputCapture) {
         btn |= sWebPad[socket].buttons;
-        if (sWebPad[socket].lx != 0x80 || sWebPad[socket].ly != 0x80) {
-            lx = sWebPad[socket].lx;
-            ly = sWebPad[socket].ly;
-        }
-        if (sWebPad[socket].rx != 0x80 || sWebPad[socket].ry != 0x80) {
-            rx = sWebPad[socket].rx;
-            ry = sWebPad[socket].ry;
-        }
+        lx = sWebPad[socket].lx;
+        ly = sWebPad[socket].ly;
+        rx = sWebPad[socket].rx;
+        ry = sWebPad[socket].ry;
     }
 #endif
     if (socket == touch_socket()) {

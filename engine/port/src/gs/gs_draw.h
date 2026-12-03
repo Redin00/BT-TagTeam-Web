@@ -31,7 +31,11 @@ extern int gsTargetW, gsTargetH; /* a render target's size in GS pixels, as the 
 #define MAX_CLUTS 64
 /* Strength of glare and glow in percent of what the game's passes give (BT3_GLOW=<percent>; F6 / F7 change
    it by 10). Default 60: the user's choice on 2026-10-06 (100 looked too strong at the glare's peaks). */
+#ifdef __EMSCRIPTEN__
+#define GLOW_DEFAULT 25
+#else
 #define GLOW_DEFAULT 60
+#endif
 
 /* A vertex of a draw list, interleaved the way every back end receives it. */
 typedef struct Vtx {

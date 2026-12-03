@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Gamepad2, Keyboard, RotateCcw, X } from 'lucide-react';
+import { readNormalizedGamepad } from '@runtime/bt-runtime.js';
 import {
   DS2_BUTTONS,
   KEYBOARD_PRESETS,
@@ -30,7 +31,7 @@ export default function ControllerModal({
   const [listening, setListening] = useState(null); // { mode: 'key'|'pad', bit, slotIndex }
   const [hoveredBit, setHoveredBit] = useState(null);
   const [liveMask, setLiveMask] = useState(0);
-  const [gamepadInfo, setGamepadInfo] = useState({ count: 0, name: 'No hardware controller detected' });
+  const [gamepadInfo, setGamepadInfo] = useState({ count: 0, name: 'No hardware controller detected', isXbox: false });
   const [axes, setAxes] = useState([0, 0, 0, 0]);
 
   // Pause gameplay keyboard capture while listening for new bind
@@ -65,28 +66,28 @@ export default function ControllerModal({
       const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
       const first = pads[0];
       if (first) {
+        const norm = readNormalizedGamepad(first);
+        const isXbox = /xbox|xinput|x-box|045e/i.test(first.id || '');
         setGamepadInfo({
           count: pads.length,
           name: first.id.replace(/\s*\(.*?\)\s*/g, '').slice(0, 42) || 'USB / Bluetooth Gamepad',
+          isXbox,
         });
-        setAxes([
-          first.axes[0] ?? 0,
-          first.axes[1] ?? 0,
-          first.axes[2] ?? 0,
-          first.axes[3] ?? 0,
-        ]);
+        setAxes(norm.axes);
 
         let mask = 0;
         for (const [idxStr, bit] of Object.entries(profile.gamepadMap || {})) {
-          const btn = first.buttons[Number(idxStr)];
-          if (btn && (btn.pressed || btn.value > 0.35)) {
+          const idx = Number(idxStr);
+          const btn = norm.buttons[idx];
+          const threshold = idx === 6 || idx === 7 ? 0.25 : 0.35;
+          if (btn && (btn.pressed || btn.value > threshold)) {
             mask |= bit;
           }
         }
         setLiveMask(mask);
 
         if (listening && listening.mode === 'pad') {
-          const pressedIdx = first.buttons.findIndex((b) => b.pressed || b.value > 0.65);
+          const pressedIdx = norm.buttons.findIndex((b) => b.pressed || b.value > 0.65);
           if (pressedIdx >= 0) {
             const nextGamepadMap = assignGamepadButtonToBit(profile.gamepadMap, listening.bit, pressedIdx);
             onChangeProfile({ ...profile, gamepadMap: nextGamepadMap });
@@ -94,7 +95,7 @@ export default function ControllerModal({
           }
         }
       } else {
-        setGamepadInfo({ count: 0, name: 'No hardware controller detected' });
+        setGamepadInfo({ count: 0, name: 'No hardware controller detected', isXbox: false });
         setAxes([0, 0, 0, 0]);
         setLiveMask(0);
       }
@@ -353,11 +354,18 @@ export default function ControllerModal({
                 <div className="rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[#F1F4F9] truncate">{gamepadInfo.name}</span>
-                    <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-tactical uppercase ${
-                      gamepadInfo.count > 0 ? 'bg-[#10B981]/20 text-[#34D399]' : 'bg-[#262E3F] text-[#94A3B8]'
-                    }`}>
-                      {gamepadInfo.count > 0 ? `${gamepadInfo.count} Active` : 'Standby'}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {gamepadInfo.isXbox && (
+                        <span className="rounded bg-[#10B981]/15 px-2 py-0.5 text-[10px] font-tactical uppercase text-[#34D399]">
+                          Xbox Ready
+                        </span>
+                      )}
+                      <span className={`rounded px-2 py-0.5 text-[10px] font-tactical uppercase ${
+                        gamepadInfo.count > 0 ? 'bg-[#10B981]/20 text-[#34D399]' : 'bg-[#262E3F] text-[#94A3B8]'
+                      }`}>
+                        {gamepadInfo.count > 0 ? `${gamepadInfo.count} Active` : 'Standby'}
+                      </span>
+                    </div>
                   </div>
 
                   <div>

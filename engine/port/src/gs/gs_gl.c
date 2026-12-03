@@ -254,6 +254,30 @@ GL_FUNCS_OPT(GL_DECL)
 static void (*glClipControl)(GLenum, GLenum); /* optional: GL 4.5 / ARB_clip_control */
 static int sHasClipControl;
 
+#ifdef __EMSCRIPTEN__
+static void web_glEnablei(GLenum target, GLuint index) {
+    EM_ASM({
+        var g = GL.currentContext && GL.currentContext.GLctx;
+        var e = g && g.__bt3Dbi;
+        if (e) e.enableiOES($0 >>> 0, $1 >>> 0);
+    }, target, index);
+}
+static void web_glDisablei(GLenum target, GLuint index) {
+    EM_ASM({
+        var g = GL.currentContext && GL.currentContext.GLctx;
+        var e = g && g.__bt3Dbi;
+        if (e) e.disableiOES($0 >>> 0, $1 >>> 0);
+    }, target, index);
+}
+static void web_glColorMaski(GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
+    EM_ASM({
+        var gl = GL.currentContext && GL.currentContext.GLctx;
+        var e = gl && gl.__bt3Dbi;
+        if (e) e.colorMaskiOES($0 >>> 0, !!$1, !!$2, !!$3, !!$4);
+    }, index, r, g, b, a);
+}
+#endif
+
 static int load_gl(void) {
 #ifdef __EMSCRIPTEN__
     glEnablei = (void (*)(GLenum, GLuint))SDL_GL_GetProcAddress("glEnablei");
@@ -1166,7 +1190,22 @@ static int gl_init(void) {
         fprintf(stderr, "bt3: GPU renderer: opengl%s\n", GL_ES ? " es" : "");
     }
 #ifdef __EMSCRIPTEN__
-    sHasIndexed = SDL_GL_ExtensionSupported("GL_OES_draw_buffers_indexed") && glEnablei != NULL && glColorMaski != NULL;
+    if (glEnablei == NULL || glDisablei == NULL || glColorMaski == NULL) {
+        int hasDbi = EM_ASM_INT({
+            var g = GL.currentContext && GL.currentContext.GLctx;
+            if (!g) return 0;
+            var ext = g.getExtension('OES_draw_buffers_indexed');
+            if (!ext) return 0;
+            g.__bt3Dbi = ext;
+            return 1;
+        });
+        if (hasDbi) {
+            glEnablei = web_glEnablei;
+            glDisablei = web_glDisablei;
+            glColorMaski = web_glColorMaski;
+        }
+    }
+    sHasIndexed = glEnablei != NULL && glDisablei != NULL && glColorMaski != NULL;
 #else
     sHasIndexed = glEnablei != NULL && glColorMaski != NULL;
 #endif

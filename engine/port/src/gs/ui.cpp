@@ -669,6 +669,9 @@ static void input_owner(void) {
 }
 
 static void set_open(bool open) {
+#ifdef __EMSCRIPTEN__
+    open = false;
+#endif
     if (!open && sNet) {
         DrNet_PresenceActive(0); // (no longer counted among the players online)
         DrChat_Close();
@@ -1194,6 +1197,9 @@ static void open_game_menu(void);
 #endif
 
 void Ui_Toggle(void) {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     if (sReady && !sQuit) {
 #ifdef __ANDROID__
         if (!sOpen) {
@@ -3293,6 +3299,19 @@ static bool frame_build(void) {
         input_owner();
         PortA11y_Say(PortA11y_Label("Back to the game"), 1);
     }
+#ifdef __EMSCRIPTEN__
+    if (sReady && __atomic_exchange_n(&sTagSettingsRequest, 0, __ATOMIC_ACQ_REL)) {
+        // Dragon Rage overlay is disabled in the web build.
+    }
+    if (sReady && gPortNetMenuRequest) {
+        gPortNetMenuRequest = 0;
+    }
+    if (sReady && gPortNetWindowClose) {
+        gPortNetWindowClose = 0;
+        gPortNetMenuRequest = 0;
+        set_open(false);
+    }
+#else
     if(sReady && __atomic_exchange_n(&sTagSettingsRequest,0,__ATOMIC_ACQ_REL)) {
         sForceTab=getenv("BT3_TAG_TEAM") ? 7 : 6; set_open(true); input_owner();
     }
@@ -3317,6 +3336,7 @@ static bool frame_build(void) {
         dn::rematch_boot();
 #endif
     }
+#endif
     { // BT3_SPEC_PAUSE_AT=<seconds>: testing, a spectator's own pause menu (the game's) opens that long into its match
         static Uint64 since;
         static bool done;
