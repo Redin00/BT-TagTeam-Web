@@ -148,7 +148,7 @@ You can host the Web UI, multiplayer backend, and assets on **one domain** (behi
    ```bash
    node server/tagnet-worker/local-server.mjs --port 8787
    ```
-2. Reverse-proxy `/v1/` (HTTP + WebSocket `Upgrade` / `Connection` headers) to `127.0.0.1:8787` (or host on a separate subdomain and set `netServiceUrl` accordingly).
+2. Reverse-proxy `/v1/` (HTTP + WebSocket `Upgrade` / `Connection` headers) to `127.0.0.1:8787` (or host on a separate subdomain and set `netServiceUrl` accordingly). On Nginx, set `proxy_buffering off;`, `tcp_nodelay on;`, and `proxy_read_timeout 3600s;` to minimize WebSocket relay latency and prevent idle drops.
 
 ### 3. Game Assets (`cdn-assets/`)
 - **Same VPS:** Serve `cdn-assets/` statically with HTTP `206` Range requests enabled (disable `gzip` on `/cdn-assets/`).
