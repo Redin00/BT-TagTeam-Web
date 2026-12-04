@@ -1008,7 +1008,7 @@ static void handle(Peer *p,int type,const unsigned char *data,unsigned n) {sim_t
         }
         if(host) {
             int r=(int)get32(data+20);
-            if(config.party && (phase==2 || phase==4)) {
+            if(config.party && (phase==2 || phase==4 || (phase==3 && config.practice && !practice_world()))) {
                 unsigned char b[8];int id;
                 for(id=1;id<TL_MEMBERS && partyRoom.members[id].present;id++){}
                 if(id==TL_MEMBERS){const char *s="All ten lobby seats are occupied.";send_packet(p,TN_REJECT,s,(unsigned)strlen(s)+1);return;}
@@ -1709,6 +1709,9 @@ int TagNet_Room(void) {
     arb_reset();
     if(host && config.party && config.practice) {
         hostMenu=1;loaded=1;coordinatorClock=coordinatorLoadStart=SDL_GetTicks();coordinatorLogged=0;
+        if(!practice_world()) {
+            for(i=0;i<PEERS;i++)if(peers[i].hello)skip_practice(&peers[i],NULL);
+        }
         fprintf(stderr,"tagnet: host remains on native mode menu; no practice battle loaded\n");
         return 2;
     }
@@ -1869,7 +1872,7 @@ static void coordinator(void) {
     Uint64 now=SDL_GetTicks(),rate;int i,complete=1,guests=0;unsigned target,limit;
     if(!hostMenu || !config.practice || phase<3 || phase>4)return;
     for(i=0;i<PEERS;i++)if(peers[i].hello){guests++;if(!peers[i].loaded)complete=0;}
-    if(!practice_world())guests=0; /* (nobody plays the map: its clock does not run, no inputs go out) */
+    if(!practice_world()){guests=0;complete=1;} /* (nobody plays the map: its clock does not run, no inputs go out) */
     if(phase==3) {
         if(!complete){if(now-coordinatorLoadStart>120000)failed("A guest could not finish loading practice.");return;}
         {unsigned char b[4];put32(b,roundId);broadcast(TN_GO,b,4,NULL);}
@@ -1908,17 +1911,19 @@ static void coordinator(void) {
            never sent, and the host could never start, that guest never being ready. Once loaded it has the end of the
            practice (TN_LOADED above), plays up to it and says it finished, like the others. */
         complete=1;
-        {int loading=0;for(i=0;i<PEERS;i++)if(peers[i].hello && !peers[i].loaded)loading=1;if(!loading)practiceLoadWait=0;}
-        for(i=0;i<PEERS;i++)if(peers[i].hello && !peers[i].finished) {
-            if(!peers[i].loaded) {
-                if(!practiceLoadWait)practiceLoadWait=now;
-                if(now-practiceLoadWait>LOAD_WAIT_MS) {
-                    fprintf(stderr,"tagnet: guest %d did not finish loading practice in %d s: let go\n",peers[i].role+1,LOAD_WAIT_MS/1000);
-                    peer_lost(&peers[i],"A guest could not finish loading practice.");
-                    continue;
+        if(practice_world()) {
+            int loading=0;for(i=0;i<PEERS;i++)if(peers[i].hello && !peers[i].loaded)loading=1;if(!loading)practiceLoadWait=0;
+            for(i=0;i<PEERS;i++)if(peers[i].hello && !peers[i].finished) {
+                if(!peers[i].loaded) {
+                    if(!practiceLoadWait)practiceLoadWait=now;
+                    if(now-practiceLoadWait>LOAD_WAIT_MS) {
+                        fprintf(stderr,"tagnet: guest %d did not finish loading practice in %d s: let go\n",peers[i].role+1,LOAD_WAIT_MS/1000);
+                        peer_lost(&peers[i],"A guest could not finish loading practice.");
+                        continue;
+                    }
                 }
+                complete=0;
             }
-            complete=0;
         }
         if(complete){unsigned char b[4];put32(b,roundId);broadcast(TN_ROOM,b,4,NULL);returned=1;finish_room();}
     }
