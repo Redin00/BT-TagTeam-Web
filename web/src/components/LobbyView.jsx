@@ -136,7 +136,7 @@ export default function LobbyView({
         )}
 
         {/* Primary Mode Grid */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
           {/* SOLO / ARCADE CARD */}
           <section className="relative flex flex-col justify-between overflow-hidden rounded-xl border border-[#262E3F] bg-[#131722]/90 backdrop-blur-xs p-5 sm:p-7 lg:col-span-7">
             <div className="absolute inset-x-0 top-0 h-1 bg-[#F59E0B]" />
@@ -156,62 +156,38 @@ export default function LobbyView({
                 Play Solo
               </h2>
               <p className="mt-2 max-w-xl text-sm leading-relaxed text-[#94A3B8]">
-                Jump straight into single-player battles, Arcade tournaments, CPU fights, or Training mode
-                directly in your browser with automatic saves.
+                Play the standard Budokai Tenkaichi 3 in solo or jump straight into single-player battles, Arcade
+                tournaments, CPU fights, or Training mode directly in your browser with automatic saves.
               </p>
 
               {/* Player-friendly Info Strip */}
               <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Modes</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Story · Arcade · Versus</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Arcade &amp; Versus</div>
                 </div>
                 <div className="rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Controls</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Xbox · Pad · Keys</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Pad, Keys &amp; Touch</div>
                 </div>
                 <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Format</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">1v1 · Tag · 5v5</div>
-                </div>
-              </div>
-
-              {/* Offline Highlights */}
-              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="rounded-lg border border-[#262E3F]/80 bg-[#0B0D12]/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-tactical uppercase tracking-wider text-[#F59E0B]">
-                    Classic &amp; Tag Battles
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-                    Play traditional 1v1 / Team battles or multi-fighter Tag Team matches against CPU or local 2P.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#262E3F]/80 bg-[#0B0D12]/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-tactical uppercase tracking-wider text-[#F59E0B]">
-                    Saves &amp; Practice
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-                    Progress and unlocked characters are stored locally in your browser with instant Training mode.
-                  </p>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">1v1 · 2v2 · 3v3</div>
                 </div>
               </div>
             </div>
 
-            {/* Action Button & Footer */}
-            <div className="mt-6 space-y-3">
+            {/* Action Button */}
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
               <button
                 type="button"
                 disabled={!config.cdnBaseUrl || !isolated}
                 onClick={() => onStartMode({ mode: 'solo' })}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#F59E0B] px-5 py-3 font-tactical text-sm sm:text-base uppercase tracking-wider text-[#0B0D12] transition-colors hover:bg-[#FBBF24] active:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2.5 rounded-lg bg-[#F59E0B] px-5 py-3 font-tactical text-sm sm:text-base uppercase tracking-wider text-[#0B0D12] transition-colors hover:bg-[#FBBF24] active:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Play className="h-4 w-4 fill-current" />
                 Play Solo
               </button>
-              <div className="border-t border-[#262E3F] pt-3 flex items-center justify-between text-[11px] text-[#64748B]">
-                <span>No room code required</span>
-                <span>{cacheCount > 0 ? `${cacheCount} cached assets ready` : 'Streaming assets on demand'}</span>
-              </div>
             </div>
           </section>
 
