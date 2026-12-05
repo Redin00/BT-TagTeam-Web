@@ -41,6 +41,9 @@ typedef int socklen_t;
 #endif
 #include "gs_internal.h"
 #include "tag_net.h"
+#ifdef __EMSCRIPTEN__
+#include "../../web/web_net.h"
+#endif
 
 extern int Port_PadRead(int socket, unsigned char *data); /* gs_input.c: the keyboard and the controllers */
 void Port_NetLeave(void);
@@ -380,6 +383,53 @@ static int auto_delay(int rttMs) {
 
 static int sMode = -1; /* 0 off, 1 host, 2 join */
 static int sSock = -1, sMe, sDelay = 2, sConnected, sLoss, sLagMs;
+#ifdef __EMSCRIPTEN__
+extern void WebBT3_NotifyError(const char *msg);
+static int sWebRelayOn, sWebRelayRole, sWebRelayId;
+static char sWebClassicCode[8], sWebClassicKey[48], sWebClassicStatus[128];
+
+static struct sockaddr_in web_addr_from_id(int id) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7F000000u | (uint32_t)(id & 0xFF));
+    a.sin_port = htons(7777);
+    return a;
+}
+
+static int web_json_str(const char *json, const char *key, char *out, int size) {
+    char pat[40];
+    const char *p, *e;
+    if (json == NULL || out == NULL || size <= 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    p = strstr(json, pat);
+    if (p == NULL) {
+        return 0;
+    }
+    p += strlen(pat);
+    e = strchr(p, '"');
+    if (e == NULL || e - p >= size) {
+        return 0;
+    }
+    memcpy(out, p, (size_t)(e - p));
+    out[e - p] = '\0';
+    return 1;
+}
+
+static int web_json_int(const char *json, const char *key, int def) {
+    char pat[40];
+    const char *p;
+    if (json == NULL) {
+        return def;
+    }
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    p = strstr(json, pat);
+    return p != NULL ? atoi(p + strlen(pat)) : def;
+}
+#endif
 static struct sockaddr_in sPeer;
 static uint8_t sIn[2][RING][PAD]; /* [player][blank % RING] */
 static uint32_t sHave[2];         /* inputs known for blanks below this */
@@ -477,6 +527,23 @@ static void net_send(const void *buf, int n, const struct sockaddr_in *to) {
     fw_sent(to);
     sStatOut++;
     sStatBytes += n;
+#ifdef __EMSCRIPTEN__
+    if (sWebRelayOn) {
+        if (sWebRelayRole == 1) {
+            uint8_t out[4096];
+            int id = (int)(ntohl(to->sin_addr.s_addr) & 0xFFu);
+            if (id <= 0 || n <= 0 || n + 1 > (int)sizeof(out)) {
+                return;
+            }
+            out[0] = (uint8_t)id;
+            memcpy(out + 1, buf, (size_t)n);
+            WebNet_RelaySend(out, n + 1);
+        } else {
+            WebNet_RelaySend((const uint8_t *)buf, n);
+        }
+        return;
+    }
+#endif
     if (Relay_IsPeer(to)) {
         sStatOutVia++;
         Relay_Send(sSock, buf, n, to);
@@ -581,6 +648,34 @@ static int fprint_differs(const uint8_t *pkt, int n) {
 }
 
 static int net_recv(uint8_t *pkt, int size, struct sockaddr_in *from) {
+#ifdef __EMSCRIPTEN__
+    if (sWebRelayOn) {
+        uint8_t tmp[4096];
+        for (;;) {
+            int n = WebNet_RelayRecv(tmp, (int)sizeof(tmp));
+            if (n <= 0) {
+                return 0;
+            }
+            if (sWebRelayRole == 1) {
+                int len;
+                if (n < 2) {
+                    continue;
+                }
+                *from = web_addr_from_id((int)tmp[0]);
+                len = n - 1 > size ? size : n - 1;
+                memcpy(pkt, tmp + 1, (size_t)len);
+                sStatIn++;
+                return len;
+            } else {
+                int len = n > size ? size : n;
+                *from = web_addr_from_id(0);
+                memcpy(pkt, tmp, (size_t)len);
+                sStatIn++;
+                return len;
+            }
+        }
+    }
+#endif
     Relay_Tick(sSock);
     net_stat();
     for (;;) {
@@ -1917,6 +2012,12 @@ static void net_start(int role, const char *host, const char *join) {
     uint64_t t0, last = 0;
     uint32_t i;
 
+#ifdef __EMSCRIPTEN__
+    if (sWebRelayOn) {
+        extern void Port_GsEnsureInit(void);
+        Port_GsEnsureInit();
+    }
+#endif
     fp_wait();
     sMode = role;
     sConnected = 0;
@@ -1954,6 +2055,11 @@ static void net_start(int role, const char *host, const char *join) {
         }
     }
     sFromLobby = sHandSock >= 0;
+#ifdef __EMSCRIPTEN__
+    if (sWebRelayOn) {
+        sSock = 999;
+    } else
+#endif
     if (sFromLobby) {
         sSock = sHandSock;
         sHandSock = -1;
@@ -2070,12 +2176,20 @@ static void net_start(int role, const char *host, const char *join) {
     if (sMode == 1) {
         seed_draw();
         local.sin_port = htons((uint16_t)atoi(host));
+#ifdef __EMSCRIPTEN__
+        if (!sWebRelayOn)
+#endif
         if (!sFromLobby && bind(sSock, (struct sockaddr *)&local, sizeof(local)) != 0) {
             fprintf(stderr, "bt3: net: cannot use port %s\n", host);
             exit(2);
         }
         fprintf(stderr, "bt3: net: hosting on port %s (player 1), waiting for the other player...\n", host);
     } else {
+#ifdef __EMSCRIPTEN__
+        if (sWebRelayOn) {
+            sPeer = web_addr_from_id(0);
+        } else {
+#endif
         char addr[128];
         char *colon;
         snprintf(addr, sizeof(addr), "%s", join);
@@ -2104,6 +2218,9 @@ static void net_start(int role, const char *host, const char *join) {
             local.sin_port = htons((uint16_t)sCodeLocalPort);
             bind(sSock, (struct sockaddr *)&local, sizeof(local));
         }
+#ifdef __EMSCRIPTEN__
+        }
+#endif
         /* The address is only printed when the player typed it. One that came from the matchmaking service (a
            room code, a quick match) is the other player's, and logs get pasted into bug reports. */
         if (sMode == 3 && Lobby_Active()) {
@@ -2151,6 +2268,10 @@ static void net_start(int role, const char *host, const char *join) {
                 Port_UiNotice(why);
                 if (sSession) {
                     Port_NetLeave();
+#ifdef __EMSCRIPTEN__
+                    WebBT3_NotifyError(why);
+                    return;
+#endif
                 }
                 exit(2);
             }
@@ -2180,13 +2301,21 @@ static void net_start(int role, const char *host, const char *join) {
             Port_UiNotice("The other player's game is a different version.");
             if (sSession) {
                 Port_NetLeave();
+#ifdef __EMSCRIPTEN__
+                WebBT3_NotifyError("The other player's game is a different version.");
+                return;
+#endif
             }
             exit(2);
         }
         SDL_Delay(2);
         /* a rival the service matched (his region known) greets within seconds or never: his line cannot be reached.
            Thirty seconds then, not two minutes with the picture standing and no way out (the user, 2026-11-28) */
+#ifdef __EMSCRIPTEN__
+        if (now - t0 > (sWebRelayOn ? 300000000000ull : (sSession && sRivalRegion[0] != '\0' ? 30000000000ull : 120000000000ull))) {
+#else
         if (now - t0 > (sSession && sRivalRegion[0] != '\0' ? 30000000000ull : 120000000000ull)) {
+#endif
             int matched = sSession && sRivalRegion[0] != '\0';
 
             fprintf(stderr, "bt3: net: nobody answered (%s, packets in %d, out %d)\n", matched ? "matched rival, 30 s" : "two minutes", sStatIn, sStatOut);
@@ -2194,10 +2323,14 @@ static void net_start(int role, const char *host, const char *join) {
                 extern int Port_Setting(const char *name, int def);
                 int pt = Port_Setting("dr_lang", 0) == 1;
 
-                Port_UiNotice(!matched ? "Nobody answered in two minutes."
+                Port_UiNotice(!matched ? "Nobody answered in time."
                               : pt ? "N\303\243o foi poss\303\255vel conectar ao rival. Procure outra partida."
                                    : "Could not connect to your rival. Search again.");
                 Port_NetLeave();
+#ifdef __EMSCRIPTEN__
+                WebBT3_NotifyError(sWebRelayRole == 1 ? "Room timed out waiting for an opponent." : "No answer from the room host.");
+                return;
+#endif
             }
             exit(2);
         }
@@ -2297,6 +2430,10 @@ static void net_start(int role, const char *host, const char *join) {
             Port_UiNotice(kDataUnsaid);
             if (sSession) {
                 Port_NetLeave();
+#ifdef __EMSCRIPTEN__
+                WebBT3_NotifyError(kDataUnsaid);
+                return;
+#endif
             }
             exit(2);
         }
@@ -2305,6 +2442,10 @@ static void net_start(int role, const char *host, const char *join) {
         Port_UiNotice(kDataDiffer);
         if (sSession) {
             Port_NetLeave();
+#ifdef __EMSCRIPTEN__
+            WebBT3_NotifyError(kDataDiffer);
+            return;
+#endif
         }
         exit(2);
     }
@@ -2457,6 +2598,10 @@ static void ended(const char *why, unsigned tick) {
     sSpecNoticed = 1;
     if (sSession) {
         Port_NetLeave(); /* back to the game as it normally is */
+#ifdef __EMSCRIPTEN__
+        snprintf(sWebClassicStatus, sizeof(sWebClassicStatus), "%s", why != NULL ? why : "Match ended");
+        return;
+#endif
     }
     exit(2);
 }
@@ -2690,6 +2835,13 @@ static void session_banner(void) {
     if (k == 0) {
         extern int Port_Setting(const char *name, int def);
 
+#ifdef __EMSCRIPTEN__
+        if (sWebRelayOn && sMode == 1 && sWebClassicCode[0] != '\0') {
+            snprintf(text, sizeof(text), "Waiting for opponent...\nRoom Code: %s", sWebClassicCode);
+            Port_UiBanner(text, 0);
+            return;
+        }
+#endif
         line = MenuTranslation_PortText("net/connecting");
         if (line == NULL) { /* (the catalog has no Portuguese) */
             line = Port_Setting("dr_lang", 0) == 1 ? "Conectando ao seu rival..." : "Connecting to your rival...";
@@ -3491,6 +3643,29 @@ void Port_NetLeave(void) {
         fflush(NULL);
         exit(0);
     }
+#ifdef __EMSCRIPTEN__
+    if (sWebRelayOn) {
+        const char *svc = WebNet_GetServiceUrl();
+        if (svc != NULL && svc[0] != '\0' && sWebClassicCode[0] != '\0' && sWebClassicKey[0] != '\0') {
+            char url[320], body[160], resp[256];
+            snprintf(url, sizeof(url), "%s/v1/leave", svc);
+            snprintf(body, sizeof(body), "{\"code\":\"%s\",\"key\":\"%s\"}", sWebClassicCode, sWebClassicKey);
+            WebNet_HttpPost(url, body, resp, (int)sizeof(resp));
+        }
+        WebNet_RelayClose();
+        sWebRelayOn = 0;
+        sWebRelayRole = 0;
+        sWebRelayId = 0;
+        sWebClassicCode[0] = '\0';
+        sWebClassicKey[0] = '\0';
+        sWebClassicStatus[0] = '\0';
+        sSock = -1;
+        sMode = 0;
+        sSession = 0;
+        sConnected = 0;
+        return;
+    }
+#endif
     relaunch(0, NULL, 0);
 }
 
@@ -4480,3 +4655,118 @@ int Port_NetLobbyOwnerSide(void) {
     uint32_t v = sRules >> 24 & 15;
     return Port_NetSession() && v >= 1 && v <= 3 ? (int)v - 1 : -1;
 }
+
+#ifdef __EMSCRIPTEN__
+int Port_WebClassicStart(int role, const char *code, const char *name, int battleType, int dp, int timeLimit) {
+    const char *svc = WebNet_GetServiceUrl();
+    char url[320], body[320], resp[1024], wsUrl[384], cleanName[NAME_LEN];
+    int myId = 0;
+
+    if (svc == NULL || svc[0] == '\0') {
+        WebBT3_NotifyError("Online service URL is not configured.");
+        return 0;
+    }
+    Port_NetNameSet(name);
+    snprintf(cleanName, sizeof(cleanName), "%s", sMyName);
+    Port_NetRulesSet(battleType, dp, timeLimit);
+    sWebClassicCode[0] = '\0';
+    sWebClassicKey[0] = '\0';
+
+    if (role == 1) {
+        snprintf(url, sizeof(url), "%s/v1/host", svc);
+        snprintf(body, sizeof(body), "{\"v\":%d,\"mode\":\"classic\",\"name\":\"%s\",\"addrs\":[]}", NET_VERSION, cleanName);
+        if (!WebNet_HttpPost(url, body, resp, (int)sizeof(resp)) ||
+            !web_json_str(resp, "code", sWebClassicCode, (int)sizeof(sWebClassicCode)) ||
+            !web_json_str(resp, "key", sWebClassicKey, (int)sizeof(sWebClassicKey))) {
+            WebBT3_NotifyError("Could not create Classic Battle room.");
+            return 0;
+        }
+        myId = 0;
+        snprintf(sWebClassicStatus, sizeof(sWebClassicStatus), "Waiting for opponent...");
+    } else {
+        snprintf(url, sizeof(url), "%s/v1/join", svc);
+        snprintf(body, sizeof(body), "{\"v\":%d,\"mode\":\"classic\",\"code\":\"%s\",\"name\":\"%s\",\"addrs\":[],\"watch\":%s}",
+                 NET_VERSION, code != NULL ? code : "", cleanName, role == 3 ? "true" : "false");
+        if (!WebNet_HttpPost(url, body, resp, (int)sizeof(resp)) ||
+            !web_json_str(resp, "key", sWebClassicKey, (int)sizeof(sWebClassicKey))) {
+            if (strstr(resp, "\"mode\"") != NULL) {
+                WebBT3_NotifyError("This code belongs to a Tag Team room. Switch to Tag Team mode to join.");
+            } else if (strstr(resp, "\"full\"") != NULL) {
+                WebBT3_NotifyError("This Classic room already has 2 players (use Watch to spectate).");
+            } else if (strstr(resp, "\"no room\"") != NULL) {
+                WebBT3_NotifyError("Room not found. Check the 6-digit code.");
+            } else {
+                WebBT3_NotifyError("Could not join Classic Battle room.");
+            }
+            return 0;
+        }
+        snprintf(sWebClassicCode, sizeof(sWebClassicCode), "%s", code != NULL ? code : "");
+        myId = web_json_int(resp, "id", 1);
+        snprintf(sWebClassicStatus, sizeof(sWebClassicStatus), role == 3 ? "Joining as spectator..." : "Connecting to host...");
+    }
+
+    snprintf(wsUrl, sizeof(wsUrl), "%s/v1/ws?code=%s&key=%s", svc, sWebClassicCode, sWebClassicKey);
+    if (!WebNet_RelayOpen(wsUrl, role == 1 ? 1 : 0, myId)) {
+        WebBT3_NotifyError("Could not open WebSocket/WebRTC relay.");
+        return 0;
+    }
+
+    sWebRelayOn = 1;
+    sWebRelayRole = role;
+    sWebRelayId = myId;
+    sSession = 1;
+    sMode = -1;
+    sVoiceAlt = own_voice_alt();
+    {
+        char optBuf[32];
+        snprintf(optBuf, sizeof(optBuf), "%u", (unsigned)(own_options() & 0xFFFFu));
+        setenv("BT3_NET_OPTS", optBuf, 1);
+    }
+    setenv("BT3_NET_SAVES", "/net_session", 1);
+    setenv("BT3_SAVES", "/net_session", 1);
+    session_saves_empty();
+    setenv("BT3_SOUND_TICKS", "1", 1);
+    setenv("BT3_NOMOVIE", "1", 1);
+    setenv("BT3_NET_SESSION", "1", 1);
+    unsetenv("BT3_NET_HOST");
+    unsetenv("BT3_NET_JOIN");
+    unsetenv("BT3_NET_SPECTATE");
+    if (role == 1) {
+        setenv("BT3_NET_HOST", "7777", 1);
+    } else if (role == 3) {
+        setenv("BT3_NET_SPECTATE", "127.0.0.0:7777", 1);
+    } else {
+        setenv("BT3_NET_JOIN", "127.0.0.0:7777", 1);
+    }
+    return 1;
+}
+
+void Port_ClassicLeaveWeb(void) {
+    if (!sWebRelayOn && sMode <= 0) {
+        return;
+    }
+    Port_NetLeave();
+}
+
+void Port_ClassicTelemetry(int *active, int *inMatch, int *pingMs, char *roomCode, int codeSize, char *status, int statusSize) {
+    if (active != NULL) {
+        *active = sWebRelayOn || sMode > 0 ? 1 : 0;
+    }
+    if (inMatch != NULL) {
+        *inMatch = sConnected ? 1 : 0;
+    }
+    if (pingMs != NULL) {
+        *pingMs = sPingMs >= 0 ? sPingMs : sSetupRtt;
+    }
+    if (roomCode != NULL && codeSize > 0) {
+        snprintf(roomCode, (size_t)codeSize, "%s", sWebClassicCode);
+    }
+    if (status != NULL && statusSize > 0) {
+        if (sConnected) {
+            snprintf(status, (size_t)statusSize, sMode == 3 ? "Spectating Classic match" : "Classic match active");
+        } else {
+            snprintf(status, (size_t)statusSize, "%s", sWebClassicStatus);
+        }
+    }
+}
+#endif

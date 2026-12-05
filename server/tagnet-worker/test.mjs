@@ -162,7 +162,42 @@ async function run() {
 
     wsHost.close();
     wsGuests.forEach((g) => g.close());
-    console.log('[tagnet-test] PASS: hello, host, 4-player join, poll, WS binary relay, 0xFE WebRTC signaling, leave.');
+
+    // 10. Classic Team Battle room: 1 host + 1 player + 1 spectator; reject 2nd player & wrong mode
+    const cHost = await post(base, '/v1/host', { v: 6, mode: 'classic', name: 'ClassicHost', addrs: [] });
+    assert.equal(cHost.status, 200);
+    assert.equal(cHost.json.mode, 'classic');
+    const cCode = cHost.json.code;
+
+    const wrongMode = await post(base, '/v1/join', { v: 8, mode: 'tag', code: cCode, name: 'WrongMode', addrs: [] });
+    assert.equal(wrongMode.status, 409);
+    assert.equal(wrongMode.json.error, 'mode');
+
+    const cGuest = await post(base, '/v1/join', { v: 6, mode: 'classic', code: cCode, name: 'ClassicGuest', addrs: [], watch: false });
+    assert.equal(cGuest.status, 200);
+    assert.equal(cGuest.json.id, 1);
+
+    const cSecond = await post(base, '/v1/join', { v: 6, mode: 'classic', code: cCode, name: 'ExtraPlayer', addrs: [], watch: false });
+    assert.equal(cSecond.status, 409);
+    assert.equal(cSecond.json.error, 'full');
+
+    const cSpec = await post(base, '/v1/join', { v: 6, mode: 'classic', code: cCode, name: 'Spectator', addrs: [], watch: true });
+    assert.equal(cSpec.status, 200);
+    assert.equal(cSpec.json.id, 2);
+
+    const cWsHost = await connectWs(`${wsBase}/v1/ws?code=${cCode}&key=${cHost.json.key}`);
+    const cWsGuest = await connectWs(`${wsBase}/v1/ws?code=${cCode}&key=${cGuest.json.key}`);
+    const cFrame = new Uint8Array([0x42, 0x54, 0x33, 0x4E, 0x01, 0x00]);
+    cWsGuest.send(cFrame);
+    const cRx = await cWsHost.recv();
+    assert.equal(cRx[0], cGuest.json.id);
+    assert.deepEqual(cRx.subarray(1), cFrame);
+
+    cWsHost.close();
+    cWsGuest.close();
+    await post(base, '/v1/leave', { code: cCode, key: cHost.json.key });
+
+    console.log('[tagnet-test] PASS: hello, host, 4-player join, classic 2-player+spec room, poll, WS binary relay, 0xFE WebRTC signaling, leave.');
   } finally {
     srv.close();
   }

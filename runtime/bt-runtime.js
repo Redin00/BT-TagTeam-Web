@@ -366,6 +366,36 @@ export class BTRuntime extends EventTarget {
     this.module.ccall('WebBT3_JoinRoom', null, ['string', 'string', 'number'], [cleanCode, this.playerName, watch ? 1 : 0]);
   }
 
+  async hostClassicRoom(playerName, { battleType = 1, dp = 0, timeLimit = 3 } = {}) {
+    if (playerName) this.playerName = playerName;
+    await this.#ensureBootReady();
+    this._started = true;
+    this.configure({ playerName: this.playerName });
+    this.module.ccall(
+      'WebBT3_StartClassic',
+      null,
+      ['number', 'string', 'number', 'number', 'number'],
+      [1, '', battleType | 0, dp | 0, timeLimit | 0]
+    );
+  }
+
+  async joinClassicRoom(code, playerName, watch = false) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw new Error('Missing room code');
+    }
+    if (playerName) this.playerName = playerName;
+    await this.#ensureBootReady();
+    this._started = true;
+    this.configure({ playerName: this.playerName });
+    this.module.ccall(
+      'WebBT3_StartClassic',
+      null,
+      ['number', 'string', 'number', 'number', 'number'],
+      [watch ? 3 : 2, cleanCode, 1, 0, 3]
+    );
+  }
+
   leaveRoom() {
     if (!this.module) return;
     this.module.ccall('WebBT3_LeaveRoom', null, [], []);

@@ -273,6 +273,16 @@ export default function GameStage({
 
         if (launchRequest.mode === 'solo') {
           await rt.startSolo();
+        } else if (launchRequest.netMode === 'classic') {
+          if (launchRequest.mode === 'host') {
+            await rt.hostClassicRoom(playerName || 'Host', {
+              battleType: launchRequest.battleType ?? 1,
+              dp: launchRequest.dp ?? 0,
+              timeLimit: launchRequest.timeLimit ?? 3,
+            });
+          } else if (launchRequest.mode === 'join') {
+            await rt.joinClassicRoom(launchRequest.roomCode, playerName || 'Guest', Boolean(launchRequest.watch));
+          }
         } else if (launchRequest.mode === 'host') {
           await rt.hostRoom(playerName || 'Host');
         } else if (launchRequest.mode === 'join') {

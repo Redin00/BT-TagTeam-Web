@@ -31,6 +31,8 @@ export default function LobbyView({
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [roomInput, setRoomInput] = useState('');
+  const [netMode, setNetMode] = useState('tag'); // 'tag' | 'classic'
+  const [classicRule, setClassicRule] = useState(1); // 1 = Team Battle, 0 = Single 1v1, 2 = DP Battle
 
   const isolated = typeof window !== 'undefined' ? Boolean(window.crossOriginIsolated) : true;
   const cleanRoomCode = sanitizeRoomCode(roomInput);
@@ -198,10 +200,10 @@ export default function LobbyView({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 px-2.5 py-0.5 text-[11px] font-tactical uppercase tracking-widest text-[#38BDF8]">
                   <Radio className="h-3.5 w-3.5" />
-                  Online Tag Team
+                  {netMode === 'tag' ? 'Online Tag Team' : 'Online Classic'}
                 </span>
                 <span className="text-[11px] text-[#64748B]">
-                  2–4 Players
+                  {netMode === 'tag' ? '2–4 Players' : '2 Players + Watch'}
                 </span>
               </div>
 
@@ -214,20 +216,101 @@ export default function LobbyView({
                 </p>
               </div>
 
+              {/* Online Mode Selector */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#262E3F] bg-[#0B0D12] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setNetMode('tag')}
+                    className={`rounded-md px-3 py-2 text-left transition-colors ${
+                      netMode === 'tag'
+                        ? 'bg-[#0EA5E9]/20 text-[#38BDF8] border border-[#0EA5E9]/50'
+                        : 'text-[#94A3B8] hover:text-[#F1F4F9] border border-transparent'
+                    }`}
+                  >
+                    <div className="font-tactical text-xs uppercase tracking-wider">Tag Team</div>
+                    <div className="text-[10px] opacity-80">2+ Players at Once</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNetMode('classic')}
+                    className={`rounded-md px-3 py-2 text-left transition-colors ${
+                      netMode === 'classic'
+                        ? 'bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/50'
+                        : 'text-[#94A3B8] hover:text-[#F1F4F9] border border-transparent'
+                    }`}
+                  >
+                    <div className="font-tactical text-xs uppercase tracking-wider">Classic Team</div>
+                    <div className="text-[10px] opacity-80">1v1 · Bench up to 5</div>
+                  </button>
+                </div>
+
+                <p className="rounded-md border border-[#262E3F] bg-[#0B0D12]/80 px-3 py-2 text-[11px] leading-relaxed text-[#94A3B8]">
+                  {netMode === 'tag' ? (
+                    <>
+                      <span className="font-semibold text-[#38BDF8]">Tag Team</span> lets{' '}
+                      <span className="font-semibold text-[#F1F4F9]">more than 2 players play at the same time</span>{' '}
+                      (up to 4 simultaneous fighters in the arena).
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-[#FBBF24]">Classic Team Battle</span> is traditional 1v1 in the arena
+                      with up to 5 characters per team switching in on KO (2 players; for{' '}
+                      <span className="font-semibold text-[#F1F4F9]">more than 2 players at once</span>, use Tag Team).
+                    </>
+                  )}
+                </p>
+
+                {netMode === 'classic' && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: 1, label: 'Team (5v5)' },
+                      { id: 0, label: '1v1 Single' },
+                      { id: 2, label: 'DP Battle' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setClassicRule(opt.id)}
+                        className={`rounded-md border px-2 py-1.5 font-tactical text-[10px] uppercase tracking-wider transition-colors ${
+                          classicRule === opt.id
+                            ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#FBBF24]'
+                            : 'border-[#262E3F] bg-[#0B0D12] text-[#94A3B8] hover:text-[#F1F4F9]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Host Button */}
               <button
                 type="button"
                 disabled={!config.cdnBaseUrl || !isolated}
-                onClick={() => onStartMode({ mode: 'host' })}
-                className="flex min-h-[46px] w-full items-center justify-between rounded-lg border border-[#0EA5E9]/50 bg-[#0EA5E9]/12 px-4 py-3 text-left transition-colors hover:bg-[#0EA5E9]/20 disabled:cursor-not-allowed disabled:opacity-45"
+                onClick={() =>
+                  onStartMode({
+                    mode: 'host',
+                    netMode,
+                    battleType: classicRule,
+                  })
+                }
+                className={`flex min-h-[46px] w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                  netMode === 'classic'
+                    ? 'border-[#F59E0B]/50 bg-[#F59E0B]/12 hover:bg-[#F59E0B]/20'
+                    : 'border-[#0EA5E9]/50 bg-[#0EA5E9]/12 hover:bg-[#0EA5E9]/20'
+                }`}
               >
                 <span className="flex items-center gap-2.5">
-                  <Users className="h-4 w-4 text-[#38BDF8]" />
+                  <Users className={`h-4 w-4 ${netMode === 'classic' ? 'text-[#FBBF24]' : 'text-[#38BDF8]'}`} />
                   <span className="font-tactical text-sm uppercase tracking-wider text-[#F1F4F9]">
-                    Host Room
+                    {netMode === 'classic' ? 'Host Classic Room' : 'Host Tag Room'}
                   </span>
                 </span>
-                <span className="text-[11px] font-mono text-[#38BDF8]">Create Code →</span>
+                <span className={`text-[11px] font-mono ${netMode === 'classic' ? 'text-[#FBBF24]' : 'text-[#38BDF8]'}`}>
+                  Create Code →
+                </span>
               </button>
 
               {/* Divider */}
@@ -242,7 +325,7 @@ export default function LobbyView({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (cleanRoomCode.length === 6) {
-                    onStartMode({ mode: 'join', roomCode: cleanRoomCode, watch: false });
+                    onStartMode({ mode: 'join', netMode, roomCode: cleanRoomCode, watch: false });
                   }
                 }}
                 className="space-y-2.5"
@@ -261,14 +344,16 @@ export default function LobbyView({
                   <button
                     type="submit"
                     disabled={!config.cdnBaseUrl || !isolated || cleanRoomCode.length !== 6}
-                    className="col-span-2 min-h-[44px] rounded-lg bg-[#0EA5E9] px-4 py-2 font-tactical text-sm uppercase tracking-wider text-[#0B0D12] transition-colors hover:bg-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-40"
+                    className={`col-span-2 min-h-[44px] rounded-lg px-4 py-2 font-tactical text-sm uppercase tracking-wider text-[#0B0D12] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      netMode === 'classic' ? 'bg-[#F59E0B] hover:bg-[#FBBF24]' : 'bg-[#0EA5E9] hover:bg-[#38BDF8]'
+                    }`}
                   >
                     Join Match
                   </button>
                   <button
                     type="button"
                     disabled={!config.cdnBaseUrl || !isolated || cleanRoomCode.length !== 6}
-                    onClick={() => onStartMode({ mode: 'join', roomCode: cleanRoomCode, watch: true })}
+                    onClick={() => onStartMode({ mode: 'join', netMode, roomCode: cleanRoomCode, watch: true })}
                     className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#262E3F] bg-[#0B0D12] px-3 py-2 font-tactical text-xs uppercase tracking-wider text-[#94A3B8] hover:border-[#0EA5E9]/50 hover:text-[#F1F4F9] disabled:cursor-not-allowed disabled:opacity-40"
                     title="Join as Spectator"
                   >
@@ -281,7 +366,7 @@ export default function LobbyView({
 
             <div className="mt-4 border-t border-[#262E3F] pt-3 flex items-center justify-between text-[11px] text-[#64748B]">
               <span>Invite friends with a code</span>
-              <span>Co-op &amp; Versus</span>
+              <span>{netMode === 'tag' ? 'Co-op & 2–4P Versus' : '1v1 · Team · DP Battle'}</span>
             </div>
           </section>
         </div>

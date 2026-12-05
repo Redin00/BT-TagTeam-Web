@@ -1548,6 +1548,10 @@ static int gs_on(void) {
     return on;
 }
 
+void Port_GsEnsureInit(void) {
+    (void)gs_on();
+}
+
 /* A transfer on the GIF channel itself (the game uses it for texture uploads outside the frame's list):
    `qwc` quadwords of GIF data at `addr`, or with chain = 1 a source chain of them starting at `addr`. */
 void Port_GsGifChannel(uint32_t addr, uint32_t qwc, int chain) {

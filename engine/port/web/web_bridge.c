@@ -24,6 +24,10 @@ float gWebSfxVolume = 1.0f;
 
 static int32_t sStartFlag = 0;
 static int sStartMode = 0; /* 0=solo/boot, 1=host, 2=join, 3=watch */
+static int sStartClassic = 0;
+static int sClassicType = 1; /* 0=single, 1=team, 2=dp */
+static int sClassicDp = 0;
+static int sClassicTime = 3; /* 240s */
 static int sAutoOnline = 0;
 static char sStartCode[16] = "";
 static char sPlayerName[32] = "WebWarrior";
@@ -51,6 +55,7 @@ extern SDL_AudioDeviceID Port_AudioDevice(void);
 extern void Ui_Toggle(void);
 
 extern void TagNet_Enable(int enabled);
+extern int TagNet_Enabled(void);
 extern void TagNet_Party(int enabled);
 extern void TagNet_Start(int role, const char *address, int port);
 extern void TagNet_Leave(void);
@@ -60,6 +65,9 @@ extern void TagNet_Status(void *out); /* TagNetStatus * */
 extern void TagLink_Status(char *out, int size, char *code, int codeSize);
 extern int TagLink_Active(void);
 extern int TagLink_RttMs(int slot);
+extern int Port_WebClassicStart(int role, const char *code, const char *name, int battleType, int dp, int timeLimit);
+extern void Port_ClassicLeaveWeb(void);
+extern void Port_ClassicTelemetry(int *active, int *inMatch, int *pingMs, char *roomCode, int codeSize, char *status, int statusSize);
 
 extern void WebInput_Set(int slot, unsigned buttons, int lx, int ly, int rx, int ry);
 
@@ -133,8 +141,28 @@ void WebBT3_Configure(const char *netServiceUrl, const char *playerName, int tou
 
 EMSCRIPTEN_KEEPALIVE
 void WebBT3_Start(int mode, const char *roomCode) {
+    sStartClassic = 0;
     sStartMode = mode;
     sAutoOnline = (mode >= 1 && mode <= 3) ? 1 : 0;
+    if (roomCode != NULL) {
+        snprintf(sStartCode, sizeof(sStartCode), "%s", roomCode);
+    } else {
+        sStartCode[0] = '\0';
+    }
+    __atomic_store_n(&sStartFlag, 1, __ATOMIC_RELEASE);
+#ifdef __EMSCRIPTEN__
+    emscripten_futex_wake((void *)&sStartFlag, 1);
+#endif
+}
+
+EMSCRIPTEN_KEEPALIVE
+void WebBT3_StartClassic(int mode, const char *roomCode, int battleType, int dp, int timeLimit) {
+    sStartClassic = 1;
+    sStartMode = mode;
+    sClassicType = (battleType >= 0 && battleType <= 2) ? battleType : 1;
+    sClassicDp = (dp >= 0 && dp <= 2) ? dp : 0;
+    sClassicTime = (timeLimit >= 0 && timeLimit <= 4) ? timeLimit : 3;
+    sAutoOnline = 0;
     if (roomCode != NULL) {
         snprintf(sStartCode, sizeof(sStartCode), "%s", roomCode);
     } else {
@@ -151,7 +179,7 @@ int WebBT3_IsOnlineBoot(void) {
 }
 
 int WebBT3_TakeAutoOnline(void) {
-    if (!sAutoOnline) {
+    if (!sAutoOnline || sStartClassic) {
         return 0;
     }
     sAutoOnline = 0;
@@ -187,7 +215,11 @@ void WebBT3_JoinRoom(const char *code, const char *playerName, int watch) {
 
 EMSCRIPTEN_KEEPALIVE
 void WebBT3_LeaveRoom(void) {
-    TagNet_Leave();
+    if (TagNet_Enabled()) {
+        TagNet_Leave();
+    } else {
+        Port_ClassicLeaveWeb();
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -298,10 +330,18 @@ const char *WebBT3_GetTelemetryJson(void) {
     char statusLine[160] = "";
     char roomCode[16] = "";
     int pingMs = -1;
+    int netActive = 0;
+    int inMatch = 0;
 
-    if (TagLink_Active()) {
-        TagLink_Status(statusLine, sizeof(statusLine), roomCode, sizeof(roomCode));
-        pingMs = TagLink_RttMs(0);
+    if (TagLink_Active() || TagNet_Enabled()) {
+        if (TagLink_Active()) {
+            TagLink_Status(statusLine, sizeof(statusLine), roomCode, sizeof(roomCode));
+            pingMs = TagLink_RttMs(0);
+        }
+        netActive = (TagNet_Active() || TagLink_Active()) ? 1 : 0;
+        inMatch = TagNet_InMatch();
+    } else {
+        Port_ClassicTelemetry(&netActive, &inMatch, &pingMs, roomCode, sizeof(roomCode), statusLine, sizeof(statusLine));
     }
 
     snprintf(sTelemetryJson, sizeof(sTelemetryJson),
@@ -319,8 +359,8 @@ const char *WebBT3_GetTelemetryJson(void) {
              GsDraw_FrameSkip() ? 1 : 0,
              gsFxOff,
              gsInterp > 0 ? 1 : 0,
-             (TagNet_Active() || TagLink_Active()) ? 1 : 0,
-             TagNet_InMatch(),
+             netActive,
+             inMatch,
              roomCode,
              statusLine,
              pingMs);
@@ -360,7 +400,10 @@ void WebBT3_WaitUntilStarted(void) {
 #endif
     if (!sBootTriggered) {
         sBootTriggered = 1;
-        if (sStartMode == 1) {
+        if (sStartClassic && sStartMode >= 1 && sStartMode <= 3) {
+            TagNet_Enable(0);
+            Port_WebClassicStart(sStartMode, sStartCode, sPlayerName, sClassicType, sClassicDp, sClassicTime);
+        } else if (sStartMode == 1) {
             WebBT3_HostRoom(sPlayerName);
         } else if ((sStartMode == 2 || sStartMode == 3) && sStartCode[0] != '\0') {
             WebBT3_JoinRoom(sStartCode, sPlayerName, sStartMode == 3 ? 1 : 0);
@@ -405,9 +448,17 @@ void WebBT3_TickTelemetry(unsigned frameCount) {
     char statusLine[160] = "";
     char roomCode[16] = "";
     int pingMs = -1;
-    if (TagLink_Active()) {
-        TagLink_Status(statusLine, sizeof(statusLine), roomCode, sizeof(roomCode));
-        pingMs = TagLink_RttMs(0);
+    int netActive = 0;
+    int inMatch = 0;
+    if (TagLink_Active() || TagNet_Enabled()) {
+        if (TagLink_Active()) {
+            TagLink_Status(statusLine, sizeof(statusLine), roomCode, sizeof(roomCode));
+            pingMs = TagLink_RttMs(0);
+        }
+        netActive = (TagNet_Active() || TagLink_Active()) ? 1 : 0;
+        inMatch = TagNet_InMatch();
+    } else {
+        Port_ClassicTelemetry(&netActive, &inMatch, &pingMs, roomCode, sizeof(roomCode), statusLine, sizeof(statusLine));
     }
 #ifdef __EMSCRIPTEN__
     static char json[768];
@@ -417,7 +468,7 @@ void WebBT3_TickTelemetry(unsigned frameCount) {
              "\"roomCode\":\"%s\",\"status\":\"%s\",\"pingMs\":%d}",
              fps, speedPct, frameCount, gPortVBlanks, gsScale4, gsDrawCount, gsTexCount,
              Port_TagLite() ? 1 : 0, GsDraw_TagFlat() ? 1 : 0, GsDraw_FrameSkip() ? 1 : 0, gsFxOff, gsInterp > 0 ? 1 : 0,
-             (TagNet_Active() || TagLink_Active()) ? 1 : 0, TagNet_InMatch(),
+             netActive, inMatch,
              roomCode, statusLine, pingMs);
     MAIN_THREAD_ASYNC_EM_ASM({
         if (typeof Module !== 'undefined' && typeof Module.__bt3OnTelemetry === 'function') {

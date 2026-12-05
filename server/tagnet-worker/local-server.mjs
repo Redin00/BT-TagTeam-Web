@@ -259,6 +259,7 @@ export function createTagNetLocalServer() {
       rooms.set(code, {
         code,
         v: body.v,
+        mode: body.mode === 'classic' ? 'classic' : 'tag',
         hostKey: key,
         hostName: cleanName(body.name),
         hostAddrs: Array.isArray(body.addrs) ? body.addrs : [],
@@ -267,14 +268,21 @@ export function createTagNetLocalServer() {
         members: new Map(),
         sockets: new Map(),
       });
-      return sendJson(res, 200, { code, key, id: 0, you: ip });
+      return sendJson(res, 200, { code, key, id: 0, mode: body.mode === 'classic' ? 'classic' : 'tag', you: ip });
     }
 
     if (what === 'join') {
       const code = String(body.code ?? '').replace(/\D/g, '');
       const room = rooms.get(code);
       if (!room) return sendJson(res, 404, { error: 'no room' });
+      if (typeof body.mode === 'string' && room.mode !== body.mode) {
+        return sendJson(res, 409, { error: 'mode', mode: room.mode });
+      }
       if (room.v !== body.v) return sendJson(res, 409, { error: 'version' });
+      if (room.mode === 'classic' && !body.watch) {
+        const players = [...room.members.values()].filter((m) => !m.watch).length;
+        if (players >= 1) return sendJson(res, 409, { error: 'full' });
+      }
       if (room.members.size >= 19) return sendJson(res, 409, { error: 'full' });
       const id = room.nextId++;
       const key = randomKey();
