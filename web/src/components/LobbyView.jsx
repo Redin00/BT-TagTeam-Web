@@ -32,7 +32,6 @@ export default function LobbyView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [roomInput, setRoomInput] = useState('');
   const [netMode, setNetMode] = useState('tag'); // 'tag' | 'classic'
-  const [classicRule, setClassicRule] = useState(1); // 1 = Team Battle, 0 = Single 1v1, 2 = DP Battle
 
   const isolated = typeof window !== 'undefined' ? Boolean(window.crossOriginIsolated) : true;
   const cleanRoomCode = sanitizeRoomCode(roomInput);
@@ -165,30 +164,54 @@ export default function LobbyView({
               <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Modes</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Arcade &amp; Versus</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Story · Arcade · Versus</div>
                 </div>
                 <div className="rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Controls</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Pad, Keys &amp; Touch</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">Xbox · Pad · Keys</div>
                 </div>
                 <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#262E3F] bg-[#0B0D12] p-3">
                   <div className="text-[10px] font-tactical uppercase tracking-wider text-[#64748B]">Format</div>
-                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">1v1 · 2v2 · 3v3</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#F1F4F9]">1v1 · Tag · 5v5</div>
+                </div>
+              </div>
+
+              {/* Offline Highlights */}
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="rounded-lg border border-[#262E3F]/80 bg-[#0B0D12]/70 px-3.5 py-2.5">
+                  <div className="text-[11px] font-tactical uppercase tracking-wider text-[#F59E0B]">
+                    Classic &amp; Tag Battles
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
+                    Play traditional 1v1 / Team battles or multi-fighter Tag Team matches against CPU or local 2P.
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#262E3F]/80 bg-[#0B0D12]/70 px-3.5 py-2.5">
+                  <div className="text-[11px] font-tactical uppercase tracking-wider text-[#F59E0B]">
+                    Saves &amp; Practice
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
+                    Progress and unlocked characters are stored locally in your browser with instant Training mode.
+                  </p>
                 </div>
               </div>
             </div>
 
-            {/* Action Button */}
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
+            {/* Action Button & Footer */}
+            <div className="mt-6 space-y-3">
               <button
                 type="button"
                 disabled={!config.cdnBaseUrl || !isolated}
                 onClick={() => onStartMode({ mode: 'solo' })}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2.5 rounded-lg bg-[#F59E0B] px-5 py-3 font-tactical text-sm sm:text-base uppercase tracking-wider text-[#0B0D12] transition-colors hover:bg-[#FBBF24] active:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#F59E0B] px-5 py-3 font-tactical text-sm sm:text-base uppercase tracking-wider text-[#0B0D12] transition-colors hover:bg-[#FBBF24] active:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Play className="h-4 w-4 fill-current" />
                 Play Solo
               </button>
+              <div className="border-t border-[#262E3F] pt-3 flex items-center justify-between text-[11px] text-[#64748B]">
+                <span>No room code required</span>
+                <span>{cacheCount > 0 ? `${cacheCount} cached assets ready` : 'Streaming assets on demand'}</span>
+              </div>
             </div>
           </section>
 
@@ -260,29 +283,6 @@ export default function LobbyView({
                     </>
                   )}
                 </p>
-
-                {netMode === 'classic' && (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {[
-                      { id: 1, label: 'Team (5v5)' },
-                      { id: 0, label: '1v1 Single' },
-                      { id: 2, label: 'DP Battle' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setClassicRule(opt.id)}
-                        className={`rounded-md border px-2 py-1.5 font-tactical text-[10px] uppercase tracking-wider transition-colors ${
-                          classicRule === opt.id
-                            ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#FBBF24]'
-                            : 'border-[#262E3F] bg-[#0B0D12] text-[#94A3B8] hover:text-[#F1F4F9]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
               {/* Host Button */}
@@ -293,7 +293,7 @@ export default function LobbyView({
                   onStartMode({
                     mode: 'host',
                     netMode,
-                    battleType: classicRule,
+                    battleType: 1,
                   })
                 }
                 className={`flex min-h-[46px] w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -366,7 +366,7 @@ export default function LobbyView({
 
             <div className="mt-4 border-t border-[#262E3F] pt-3 flex items-center justify-between text-[11px] text-[#64748B]">
               <span>Invite friends with a code</span>
-              <span>{netMode === 'tag' ? 'Co-op & 2–4P Versus' : '1v1 · Team · DP Battle'}</span>
+              <span>{netMode === 'tag' ? 'Co-op & 2–4P Versus' : '1v1 · Bench up to 5'}</span>
             </div>
           </section>
         </div>
